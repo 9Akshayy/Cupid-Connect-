@@ -48,16 +48,21 @@ export default function CallOverlay() {
     }
   }, [localStream, callState?.status]);
 
+  const remoteTrackCount = remoteStream?.getTracks()?.length || 0;
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream) {
-      remoteVideoRef.current.srcObject = remoteStream;
+      if (remoteVideoRef.current.srcObject !== remoteStream) {
+        remoteVideoRef.current.srcObject = remoteStream;
+      }
       remoteVideoRef.current.play?.().catch(() => {});
     }
     if (remoteAudioRef.current && remoteStream) {
-      remoteAudioRef.current.srcObject = remoteStream;
+      if (remoteAudioRef.current.srcObject !== remoteStream) {
+        remoteAudioRef.current.srcObject = remoteStream;
+      }
       remoteAudioRef.current.play?.().catch(() => {});
     }
-  }, [remoteStream, callState?.status]);
+  }, [remoteStream, remoteTrackCount, callState?.status]);
 
   if (!callState) return null;
 
@@ -202,12 +207,14 @@ export default function CallOverlay() {
               <div className="flex items-center gap-12">
                 <button
                   onClick={rejectCall}
+                  aria-label="Reject Call"
                   className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 text-white shadow-2xl active:scale-95 transition"
                 >
                   <PhoneOff className="h-7 w-7" />
                 </button>
                 <button
                   onClick={acceptCall}
+                  aria-label="Accept Call"
                   className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-2xl active:scale-95 transition animate-bounce"
                 >
                   <Phone className="h-7 w-7" />
@@ -245,6 +252,7 @@ export default function CallOverlay() {
               <div className="flex justify-center">
                 <button
                   onClick={cancelOrEndCall}
+                  aria-label="End Call"
                   className="flex h-16 w-16 items-center justify-center rounded-full bg-[#EF4444] text-white shadow-[0_8px_28px_rgba(239,68,68,0.55)] active:scale-95 transition"
                 >
                   <PhoneOff className="h-7 w-7" />

@@ -357,14 +357,26 @@ export function CallProvider({ children }) {
           return;
         }
 
+        if (msg.type === 'call:handled_elsewhere') {
+          cleanupMedia();
+          setCallState(null);
+          notify('Call answered on another device.', 'info');
+          return;
+        }
+
         if (msg.type === 'webrtc:offer') {
           try {
             const pc = await ensurePeerConnection(msg.callUuid, callTypeRef.current);
+            if (pc.signalingState !== 'stable') {
+              await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+            }
             await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
             await flushIceCandidates(pc);
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            sendWs({ type: 'webrtc:answer', callUuid: msg.callUuid, sdp: answer });
+            if (pc.signalingState === 'have-remote-offer') {
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              sendWs({ type: 'webrtc:answer', callUuid: msg.callUuid, sdp: answer });
+            }
           } catch (err) {
             console.error('[WebRTC] Offer handle error:', err);
           }
@@ -374,7 +386,7 @@ export function CallProvider({ children }) {
         if (msg.type === 'webrtc:answer') {
           try {
             const pc = pcRef.current || (await pcPromiseRef.current);
-            if (pc) {
+            if (pc && pc.signalingState === 'have-local-offer') {
               await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
               await flushIceCandidates(pc);
             }

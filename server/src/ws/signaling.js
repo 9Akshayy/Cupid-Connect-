@@ -38,6 +38,14 @@ export function attachSignalingServer(httpServer, app) {
   }, 20000);
   wss.on('close', () => clearInterval(heartbeat));
 
+  function sendToSocket(ws, payload) {
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify(payload));
+      return true;
+    }
+    return false;
+  }
+
   function sendToUser(userId, payload) {
     const set = socketsByUser.get(Number(userId));
     if (!set) return false;
@@ -50,6 +58,15 @@ export function attachSignalingServer(httpServer, app) {
       }
     }
     return sent;
+  }
+
+  function sendToCallSide(call, side, payload) {
+    // Prefer the exact tab/device participating in this WebRTC session
+    // (prevents duplicate tabs of the same user from colliding on SDP offer/answer!)
+    const pinnedWs = side === 'male' ? call.maleWs : call.femaleWs;
+    if (sendToSocket(pinnedWs, payload)) return true;
+    const fallbackId = side === 'male' ? call.maleUserId : call.femaleUserId;
+    return sendToUser(fallbackId, payload);
   }
 
   function broadcastPresence(userId, isOnline) {
@@ -293,6 +310,16 @@ export function attachSignalingServer(httpServer, app) {
       disconnectTimers.delete(user.id);
     }
 
+    // Re-attach newly reconnected socket if this user currently has an active call (Wi-Fi <-> 4G handoff)
+    const activeUuid = userActiveCall.get(user.id);
+    if (activeUuid) {
+      const activeCall = activeCalls.get(activeUuid);
+      if (activeCall) {
+        if (activeCall.maleUserId === user.id) activeCall.maleWs = ws;
+        if (activeCall.femaleUserId === user.id) activeCall.femaleWs = ws;
+      }
+    }
+
     if (!socketsByUser.has(user.id)) {
       socketsByUser.set(user.id, new Set());
     }
@@ -395,6 +422,8 @@ export function attachSignalingServer(httpServer, app) {
             callUuid,
             maleUserId: user.id,
             femaleUserId,
+            maleWs: ws,
+            femaleWs: null,
             callType,
             status: 'ringing',
             ratePerMinute,
@@ -419,7 +448,7 @@ export function attachSignalingServer(httpServer, app) {
             }
           }, 45000);
 
-          sendToUser(user.id, {
+          sendToSocket(ws, {
             type: 'call:ringing',
             callUuid,
             callType,
@@ -468,9 +497,20 @@ export function attachSignalingServer(httpServer, app) {
           if (!call || call.femaleUserId !== user.id || call.status !== 'ringing') return;
 
           if (call.ringTimer) clearTimeout(call.ringTimer);
+          call.femaleWs = ws;
           await query(`UPDATE call_sessions SET status = 'connected', connected_at = NOW() WHERE id = $1`, [call.dbId]);
 
-          sendToUser(call.maleUserId, {
+          // Dismiss incoming ring overlay on any other open tabs/devices of this host
+          const hostSockets = socketsByUser.get(user.id);
+          if (hostSockets) {
+            for (const otherWs of hostSockets) {
+              if (otherWs !== ws && otherWs.readyState === 1) {
+                otherWs.send(JSON.stringify({ type: 'call:handled_elsewhere', callUuid: call.callUuid }));
+              }
+            }
+          }
+
+          sendToCallSide(call, 'male', {
             type: 'call:accepted',
             callUuid: call.callUuid,
             callType: call.callType,
@@ -481,7 +521,7 @@ export function attachSignalingServer(httpServer, app) {
             remainingSeconds: call.remainingSeconds,
             remainingFormatted: formatSeconds(call.remainingSeconds),
           });
-          sendToUser(call.femaleUserId, {
+          sendToCallSide(call, 'female', {
             type: 'call:accepted',
             callUuid: call.callUuid,
             callType: call.callType,
@@ -523,7 +563,7 @@ export function attachSignalingServer(httpServer, app) {
           return;
         }
 
-        // 6. WebRTC Signaling Relay (Offer / Answer / ICE Candidate)
+        // 6. WebRTC Signaling Relay (pinned strictly to the 2 participating sockets!)
         if (
           msg.type === 'webrtc:offer' ||
           msg.type === 'webrtc:answer' ||
@@ -532,8 +572,12 @@ export function attachSignalingServer(httpServer, app) {
           const call = activeCalls.get(msg.callUuid);
           if (!call) return;
           if (call.maleUserId !== user.id && call.femaleUserId !== user.id) return;
-          const targetId = user.id === call.maleUserId ? call.femaleUserId : call.maleUserId;
-          sendToUser(targetId, {
+          const isMaleSender = user.id === call.maleUserId;
+          // Ignore stale/duplicate tabs trying to hijack an active call's SDP negotiation
+          const expectedWs = isMaleSender ? call.maleWs : call.femaleWs;
+          if (expectedWs && expectedWs !== ws && expectedWs.readyState === 1) return;
+          const targetSide = isMaleSender ? 'female' : 'male';
+          sendToCallSide(call, targetSide, {
             type: msg.type,
             callUuid: call.callUuid,
             sdp: msg.sdp,
