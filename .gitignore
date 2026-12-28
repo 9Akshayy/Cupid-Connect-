@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+server/node_modules/
+web/node_modules/
+
+# Local data & uploads
+server/.env
+server/.pgdata/
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Build outputs
+web/dist/
+web/android/app/build/
+web/android/.gradle/
+web/android/local.properties
+*.apk
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+HTTP

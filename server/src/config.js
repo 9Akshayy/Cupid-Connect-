@@ -1,0 +1,39 @@
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+
+export const config = {
+  port: Number(process.env.PORT || 4000),
+  nodeEnv: process.env.NODE_ENV || 'development',
+  jwtSecret: process.env.JWT_SECRET || 'vela-dev-super-secret-change-in-production-9f8e7d6c5b4a',
+  corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  databaseUrl: process.env.DATABASE_URL || '',
+  razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
+  razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
+  uploadsDir: path.resolve(__dirname, '../uploads'),
+  pgDataDir: path.resolve(__dirname, '../.pgdata'),
+  stunUrls: (process.env.STUN_URLS || 'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  turnUrl: process.env.TURN_URL || '',
+  turnUsername: process.env.TURN_USERNAME || '',
+  turnCredential: process.env.TURN_CREDENTIAL || '',
+  isRazorpayLive: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
+};
+
+export function getIceServers() {
+  const servers = [{ urls: config.stunUrls }];
+  if (config.turnUrl) {
+    servers.push({
+      urls: config.turnUrl,
+      username: config.turnUsername,
+      credential: config.turnCredential,
+    });
+  }
+  return servers;
+}

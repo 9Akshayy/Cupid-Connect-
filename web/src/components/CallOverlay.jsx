@@ -1,0 +1,248 @@
+import React, { useEffect, useRef } from 'react';
+import {
+  Phone,
+  PhoneOff,
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
+  SwitchCamera,
+  Volume2,
+  VolumeX,
+  IndianRupee,
+  RefreshCw,
+} from 'lucide-react';
+import { useCall } from '../context/CallContext';
+import { useAuth } from '../context/AuthContext';
+import { formatINR } from '../lib/api';
+
+export default function CallOverlay() {
+  const { user } = useAuth();
+  const {
+    callState,
+    localStream,
+    remoteStream,
+    micMuted,
+    cameraOff,
+    speakerMuted,
+    mediaNotice,
+    acceptCall,
+    rejectCall,
+    cancelOrEndCall,
+    retryCamera,
+    toggleMic,
+    toggleCamera,
+    toggleSpeaker,
+    switchCamera,
+  } = useCall();
+
+  const localVideoRef = useRef(null);
+  const remoteVideoRef = useRef(null);
+  const remoteAudioRef = useRef(null);
+
+  useEffect(() => {
+    if (localVideoRef.current && localStream) {
+      localVideoRef.current.srcObject = localStream;
+      localVideoRef.current.play?.().catch(() => {});
+    }
+  }, [localStream, callState?.status]);
+
+  useEffect(() => {
+    if (remoteVideoRef.current && remoteStream) {
+      remoteVideoRef.current.srcObject = remoteStream;
+      remoteVideoRef.current.play?.().catch(() => {});
+    }
+    if (remoteAudioRef.current && remoteStream) {
+      remoteAudioRef.current.srcObject = remoteStream;
+      remoteAudioRef.current.play?.().catch(() => {});
+    }
+  }, [remoteStream, callState?.status]);
+
+  if (!callState) return null;
+
+  const isIncomingRinging = callState.direction === 'incoming' && callState.status === 'ringing';
+  const isOutgoingRinging = callState.direction === 'outgoing' && callState.status === 'ringing';
+  const isConnected = callState.status === 'connected';
+  const isVideo = callState.callType === 'video';
+  const hasRemoteVideo = isVideo && remoteStream?.getVideoTracks()?.length > 0;
+  const hasLocalVideo = isVideo && localStream?.getVideoTracks()?.length > 0 && !cameraOff;
+
+  const remSecs = callState.remainingSeconds || 0;
+  const remH = Math.floor(remSecs / 3600);
+  const remM = Math.floor((remSecs % 3600) / 60);
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-md">
+      {/* Proper Android Portrait Call Shell */}
+      <div className="relative h-full w-full max-w-[430px] flex flex-col justify-between bg-[#1B102E] text-white overflow-hidden shadow-2xl">
+        {/* Always-present hidden audio element for reliable remote audio playback */}
+        <audio ref={remoteAudioRef} autoPlay playsInline muted={speakerMuted} />
+
+        {/* Full-screen remote video or fallback portrait */}
+        {isConnected && hasRemoteVideo ? (
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            playsInline
+            muted={speakerMuted}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : (
+          <img
+            src={callState.peer?.photoUrl || '/avatars/female_1.jpg'}
+            onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/avatars/female_1.jpg'; }}
+            alt={callState.peer?.name}
+            className="absolute inset-0 h-full w-full object-cover object-top"
+          />
+        )}
+
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/70 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
+
+        {/* Top Bar: Live green timer pill + WebRTC status | Local PiP */}
+        <div className="relative z-10 flex items-start justify-between p-4 pt-5">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 rounded-full bg-black/55 px-3.5 py-1.5 text-sm font-bold tabular-nums backdrop-blur-md">
+              <span className={`h-2.5 w-2.5 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+              <span>{callState.durationFormatted || '00:00:00'}</span>
+            </div>
+            <div className="block w-fit rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-purple-200 backdrop-blur-md">
+              {isConnected ? `WebRTC • ${callState.iceStatus || 'live'}` : isIncomingRinging ? 'Incoming Call' : 'Ringing...'}
+            </div>
+          </div>
+
+          <div className="h-32 w-24 overflow-hidden rounded-2xl border-2 border-white/85 bg-[#2E1065] shadow-2xl shrink-0">
+            {hasLocalVideo ? (
+              <video
+                ref={localVideoRef}
+                autoPlay
+                muted
+                playsInline
+                className="h-full w-full object-cover scale-x-[-1]"
+              />
+            ) : (
+              <img
+                src={user?.photo_url || '/avatars/male_1.jpg'}
+                onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/avatars/male_1.jpg'; }}
+                alt={user?.full_name}
+                className="h-full w-full object-cover object-top"
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Center Status when Ringing */}
+        {!isConnected && (
+          <div className="relative z-10 flex flex-col items-center text-center px-6">
+            <div className="relative mb-3">
+              <span className="absolute -inset-3 rounded-full border-2 border-pink-400/70 ring-pulse" />
+              <div className="rounded-full bg-purple-900/75 border border-white/30 px-4 py-1.5 text-xs font-bold backdrop-blur">
+                {isIncomingRinging
+                  ? `Incoming ${isVideo ? 'Video' : 'Audio'} Call...`
+                  : `Calling ${callState.peer?.name}...`}
+              </div>
+            </div>
+            <h2 className="text-3xl font-extrabold drop-shadow-lg">{callState.peer?.name}</h2>
+            <p className="text-sm text-purple-100 mt-0.5">{callState.peer?.publicId} • {callState.peer?.city || 'Mumbai'}</p>
+          </div>
+        )}
+
+        {/* Bottom Controls */}
+        <div className="relative z-10 px-4 pb-8 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {user?.role === 'male' ? (
+              <div className="flex items-center gap-2">
+                <div className="inline-flex items-center gap-1 rounded-full bg-rose-600/85 px-3 py-1.5 text-xs font-bold text-white backdrop-blur-md tabular-nums">
+                  <IndianRupee className="h-3.5 w-3.5" />
+                  <span>{Number(callState.chargedInr || 0).toFixed(2)}</span>
+                  <span className="text-[10px] opacity-85">@ ₹{callState.ratePerMinute || 30}/m</span>
+                </div>
+                <div className="inline-flex items-center rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-[#FDE047] backdrop-blur-md tabular-nums">
+                  Wallet: {formatINR(callState.walletBalance ?? user?.wallet_balance ?? 0)}
+                </div>
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-1 rounded-full bg-emerald-600/85 px-3.5 py-1.5 text-xs font-bold text-white backdrop-blur-md">
+                <IndianRupee className="h-3.5 w-3.5" /> Earned: {formatINR(callState.earnedInr || 0)}
+              </div>
+            )}
+
+            {isConnected && mediaNotice && (
+              <button
+                onClick={retryCamera}
+                className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-3 py-1 text-[10px] font-bold text-white shadow"
+              >
+                <RefreshCw className="h-3 w-3" /> Enable Cam
+              </button>
+            )}
+          </div>
+
+          {mediaNotice && (
+            <div className="rounded-xl bg-black/55 border border-white/15 px-3 py-1.5 text-[11px] text-amber-200 text-center backdrop-blur">
+              {mediaNotice}
+            </div>
+          )}
+
+          {isIncomingRinging ? (
+            <div className="flex flex-col items-center gap-3 pt-1">
+              <p className="text-xs bg-black/55 px-4 py-1.5 rounded-full">
+                Earn <strong>{formatINR(callState.ratePerMinute || 30)}/min</strong> once connected
+              </p>
+              <div className="flex items-center gap-12">
+                <button
+                  onClick={rejectCall}
+                  className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 text-white shadow-2xl active:scale-95 transition"
+                >
+                  <PhoneOff className="h-7 w-7" />
+                </button>
+                <button
+                  onClick={acceptCall}
+                  className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-2xl active:scale-95 transition animate-bounce"
+                >
+                  <Phone className="h-7 w-7" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-4 gap-2 text-center">
+                <button onClick={toggleMic} className="flex flex-col items-center gap-1.5">
+                  <div className={`flex h-12 w-12 items-center justify-center rounded-full backdrop-blur-md transition ${micMuted ? 'bg-rose-500' : 'bg-white/20 hover:bg-white/30'}`}>
+                    {micMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+                  </div>
+                  <span className="text-[11px] font-semibold">Mute</span>
+                </button>
+                <button onClick={toggleCamera} className="flex flex-col items-center gap-1.5">
+                  <div className={`flex h-12 w-12 items-center justify-center rounded-full backdrop-blur-md transition ${cameraOff ? 'bg-rose-500' : 'bg-white/20 hover:bg-white/30'}`}>
+                    {cameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                  </div>
+                  <span className="text-[11px] font-semibold">Camera</span>
+                </button>
+                <button onClick={switchCamera} className="flex flex-col items-center gap-1.5">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-md transition">
+                    <SwitchCamera className="h-5 w-5" />
+                  </div>
+                  <span className="text-[11px] font-semibold">Switch</span>
+                </button>
+                <button onClick={toggleSpeaker} className="flex flex-col items-center gap-1.5">
+                  <div className={`flex h-12 w-12 items-center justify-center rounded-full backdrop-blur-md transition ${speakerMuted ? 'bg-amber-500' : 'bg-white/20 hover:bg-white/30'}`}>
+                    {speakerMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+                  </div>
+                  <span className="text-[11px] font-semibold">Speaker</span>
+                </button>
+              </div>
+              <div className="flex justify-center">
+                <button
+                  onClick={cancelOrEndCall}
+                  className="flex h-16 w-16 items-center justify-center rounded-full bg-[#EF4444] text-white shadow-[0_8px_28px_rgba(239,68,68,0.55)] active:scale-95 transition"
+                >
+                  <PhoneOff className="h-7 w-7" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+  <defs>
+    <radialGradient id="bg2" cx="65%" cy="25%" r="80%">
+      <stop offset="0%" stop-color="#1e4f47"/>
+      <stop offset="55%" stop-color="#0f2926"/>
+      <stop offset="100%" stop-color="#081213"/>
+    </radialGradient>
+    <linearGradient id="skin2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ebbc99"/>
+      <stop offset="100%" stop-color="#c98b66"/>
+    </linearGradient>
+    <linearGradient id="kurti2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#198772"/>
+      <stop offset="100%" stop-color="#0b463d"/>
+    </linearGradient>
+  </defs>
+  <rect width="400" height="400" fill="url(#bg2)"/>
+  <circle cx="95" cy="90" r="120" fill="#d9b46e" opacity="0.12"/>
+  <path d="M84 400 C92 304, 148 274, 200 274 C252 274, 308 304, 316 400 Z" fill="url(#kurti2)"/>
+  <path d="M162 275 Q200 328 238 275" stroke="#e4c17a" stroke-width="5" fill="none"/>
+  <path d="M178 232 L222 232 L224 282 L200 298 L176 282 Z" fill="url(#skin2)"/>
+  <path d="M116 184 C112 96, 288 94, 284 188 C296 248, 280 288, 258 305 L142 305 C120 288, 104 248, 116 184 Z" fill="#181212"/>
+  <ellipse cx="200" cy="182" rx="55" ry="67" fill="url(#skin2)"/>
+  <path d="M145 162 C158 112, 240 112, 255 162 C232 132, 168 132, 145 162 Z" fill="#181212"/>
+  <path d="M170 172 Q181 165 190 172" stroke="#231413" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+  <path d="M210 172 Q219 165 230 172" stroke="#231413" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+  <ellipse cx="182" cy="183" rx="5.2" ry="6" fill="#1b1111"/>
+  <ellipse cx="218" cy="183" rx="5.2" ry="6" fill="#1b1111"/>
+  <circle cx="184" cy="181" r="1.7" fill="#fff"/>
+  <circle cx="220" cy="181" r="1.7" fill="#fff"/>
+  <circle cx="200" cy="166" r="2.5" fill="#e4c17a"/>
+  <path d="M196 196 Q200 206 205 204" stroke="#b27050" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+  <path d="M182 217 Q200 233 218 217" stroke="#9b3648" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <circle cx="143" cy="206" r="7" fill="none" stroke="#e4c17a" stroke-width="2.8"/>
+  <circle cx="257" cy="206" r="7" fill="none" stroke="#e4c17a" stroke-width="2.8"/>
+  <text x="200" y="382" text-anchor="middle" font-family="Georgia, serif" font-size="13" letter-spacing="4" fill="#f5dfb3" opacity="0.72">KAVYA • POWAI</text>
+</svg>
