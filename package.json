@@ -5,10 +5,14 @@
   "description": "CupidConnect — Premium Adult Dating & Live Video Calling Subscription Platform",
   "scripts": {
     "install:all": "npm --prefix server install && npm --prefix web install",
-    "build": "npm --prefix server install --omit=dev && npm --prefix web install && npm --prefix web run build",
+    "postinstall": "node scripts/render-build.mjs --postinstall",
+    "build": "node scripts/render-build.mjs",
     "dev:server": "npm --prefix server run dev",
     "dev:web": "npm --prefix web run dev",
     "build:web": "npm --prefix web run build",
-    "start": "npm --prefix server start"
+    "start": "node scripts/render-start.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   }
 }
