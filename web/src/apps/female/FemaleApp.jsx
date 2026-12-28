@@ -332,7 +332,7 @@ export default function FemaleApp() {
                 return filtered.map((e) => (
                   <div key={e.id} className="cupid-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <img src="/avatars/male_1.jpg" alt={e.callerName} className="h-11 w-11 rounded-full object-cover object-top border border-purple-100" />
+                      <img src={e.callerPhoto || '/avatars/male_1.jpg'} onError={(ev) => { ev.currentTarget.onerror = null; ev.currentTarget.src = '/avatars/male_1.jpg'; }} alt={e.callerName} className="h-11 w-11 rounded-full object-cover object-top border border-purple-100" />
                       <div>
                         <div className="text-sm font-bold text-[#1E1646]">Call with {e.callerName}</div>
                         <div className="text-[11px] text-slate-500">{e.connectedMinutes} min • ₹{e.ratePerMinute}/min</div>

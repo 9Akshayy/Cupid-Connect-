@@ -132,7 +132,7 @@ export async function seedDatabase() {
   const male2PubId = await generatePublicId('male');
   const male2Res = await query(
     `INSERT INTO users (public_id, username, password_hash, role, full_name, date_of_birth, gender, city, photo_url, bio, security_question, security_answer_hash, wallet_balance, status)
-     VALUES ($1, 'arjun', $2, 'male', 'Arjun Mehta', '1993-08-22', 'male', 'Pune', '/avatars/male_1.jpg', 'Architect who enjoys travel stories, coffee chats, and good cinema.', 'What is your favorite city?', $3, 600.00, 'active')
+     VALUES ($1, 'arjun', $2, 'male', 'Arjun Mehta', '1993-08-22', 'male', 'Pune', '/avatars/male_2.jpg', 'Architect who enjoys travel stories, coffee chats, and good cinema.', 'What is your favorite city?', $3, 600.00, 'active')
      RETURNING id`,
     [male2PubId, demoPass, secAns]
   );
@@ -220,7 +220,7 @@ export async function seedDatabase() {
       full_name: 'Riya Verma',
       dob: '2000-09-02',
       city: 'Thane',
-      photo_url: '/avatars/female_1.jpg',
+      photo_url: '/avatars/female_5.jpg',
       bio: 'Creative storyteller waiting for identity verification approval.',
       category: 'young_adult',
       languages: 'Hindi, English',

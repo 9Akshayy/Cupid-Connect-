@@ -129,7 +129,7 @@ const OFFLINE_USERS = {
   m10001: { alias: 'rohan' },
   arjun: {
     password: 'Pass@123',
-    user: { id: 2, public_id: 'M10002', username: 'arjun', role: 'male', full_name: 'Arjun Mehta', age: 33, gender: 'male', city: 'Pune', photo_url: '/avatars/male_1.jpg', wallet_balance: 600 },
+    user: { id: 2, public_id: 'M10002', username: 'arjun', role: 'male', full_name: 'Arjun Mehta', age: 33, gender: 'male', city: 'Pune', photo_url: '/avatars/male_2.jpg', wallet_balance: 600 },
     subscription: {
       id: 1,
       plan_name_snapshot: 'Premium Monthly Plan',

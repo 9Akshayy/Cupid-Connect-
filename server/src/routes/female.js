@@ -116,7 +116,7 @@ router.get('/earnings', async (req, res) => {
   const callEarnings = await query(
     `SELECT c.id, c.call_uuid, c.call_type, c.connected_seconds, c.rate_per_minute_snapshot,
             c.female_earned_inr, c.started_at, c.status,
-            u.public_id AS male_public_id, u.full_name AS male_name
+            u.public_id AS male_public_id, u.full_name AS male_name, u.photo_url AS male_photo
      FROM call_sessions c
      JOIN users u ON u.id = c.male_user_id
      WHERE c.female_user_id = $1 AND c.connected_seconds > 0
@@ -141,6 +141,7 @@ router.get('/earnings', async (req, res) => {
       startedAt: r.started_at,
       callerId: r.male_public_id,
       callerName: r.male_name,
+      callerPhoto: r.male_photo,
     })),
     ledger: ledger.rows.map((l) => ({
       id: l.id,
