@@ -2,13 +2,13 @@ import express from 'express';
 import { query } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { formatSeconds, getSetting } from '../utils/helpers.js';
-import { getIceServers } from '../config.js';
+import { getIceServers, hasTurnRelay } from '../config.js';
 
 const router = express.Router();
 
 // GET /api/calls/ice-config — STUN/TURN configuration for WebRTC
 router.get('/ice-config', authenticate, (_req, res) => {
-  res.json({ iceServers: getIceServers() });
+  res.json({ iceServers: getIceServers(), hasTurnRelay: hasTurnRelay() });
 });
 
 // POST /api/calls/preflight — Check if male can call female host right now

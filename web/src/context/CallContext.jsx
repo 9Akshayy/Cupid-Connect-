@@ -25,6 +25,37 @@ export function CallProvider({ children }) {
   const [mediaNotice, setMediaNotice] = useState('');
   const [subscriptionPrompt, setSubscriptionPrompt] = useState(null);
   const [presenceMap, setPresenceMap] = useState({});
+  const isCallerRef = useRef(false);
+
+  const readNetworkInfo = () => {
+    const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    const conn = typeof navigator !== 'undefined' ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
+    const rawType = conn?.type || conn?.effectiveType || '';
+    const label = !online
+      ? 'Offline'
+      : rawType === 'wifi'
+      ? 'Wi-Fi'
+      : rawType === 'cellular'
+      ? 'Mobile Data'
+      : rawType
+      ? rawType.toUpperCase()
+      : 'Online';
+    return { online, label };
+  };
+  const [networkInfo, setNetworkInfo] = useState(() => readNetworkInfo());
+
+  useEffect(() => {
+    const sync = () => setNetworkInfo(readNetworkInfo());
+    window.addEventListener('online', sync);
+    window.addEventListener('offline', sync);
+    const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    conn?.addEventListener?.('change', sync);
+    return () => {
+      window.removeEventListener('online', sync);
+      window.removeEventListener('offline', sync);
+      conn?.removeEventListener?.('change', sync);
+    };
+  }, []);
 
   const sendWs = useCallback((payload) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -35,6 +66,7 @@ export function CallProvider({ children }) {
   }, []);
 
   const cleanupMedia = useCallback(() => {
+    isCallerRef.current = false;
     pcPromiseRef.current = null;
     pendingCandidatesRef.current = [];
     if (pcRef.current) {
@@ -120,13 +152,14 @@ export function CallProvider({ children }) {
         let iceServers = [
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' },
         ];
         try {
           const cfg = await apiFetch('/api/calls/ice-config');
           if (cfg.iceServers?.length) iceServers = cfg.iceServers;
         } catch {}
 
-        const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
+        const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4, iceTransportPolicy: 'all' });
         pcRef.current = pc;
 
         const remote = new MediaStream();
@@ -153,9 +186,17 @@ export function CallProvider({ children }) {
           }
         };
 
-        const updateConnState = () => {
+        const updateConnState = async () => {
           const st = pc.connectionState || pc.iceConnectionState || 'connecting';
           setCallState((prev) => (prev ? { ...prev, iceStatus: st } : prev));
+          // Auto ICE restart if mobile network switched Wi-Fi <-> 4G/5G and connection dropped
+          if (pc.iceConnectionState === 'failed' && isCallerRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+            try {
+              const restartOffer = await pc.createOffer({ iceRestart: true });
+              await pc.setLocalDescription(restartOffer);
+              sendWs({ type: 'webrtc:offer', callUuid, sdp: restartOffer });
+            } catch {}
+          }
         };
         pc.onconnectionstatechange = updateConnState;
         pc.oniceconnectionstatechange = updateConnState;
@@ -192,6 +233,7 @@ export function CallProvider({ children }) {
 
     let closedByCleanup = false;
     let reconnectTimer = null;
+    let pingTimer = null;
 
     const connect = () => {
       const token = getToken();
@@ -199,8 +241,17 @@ export function CallProvider({ children }) {
       const ws = new WebSocket(`${getWsBaseUrl()}/ws?token=${encodeURIComponent(token)}`);
       wsRef.current = ws;
 
-      ws.onopen = () => setWsConnected(true);
+      ws.onopen = () => {
+        setWsConnected(true);
+        clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20000);
+      };
       ws.onclose = () => {
+        clearInterval(pingTimer);
         setWsConnected(false);
         if (!closedByCleanup) {
           reconnectTimer = setTimeout(connect, 2500);
@@ -290,6 +341,7 @@ export function CallProvider({ children }) {
               : prev
           );
           const pc = await ensurePeerConnection(msg.callUuid, msg.callType);
+          isCallerRef.current = msg.role === 'caller';
           if (msg.role === 'caller') {
             try {
               const offer = await pc.createOffer({
@@ -405,6 +457,7 @@ export function CallProvider({ children }) {
     return () => {
       closedByCleanup = true;
       clearTimeout(reconnectTimer);
+      clearInterval(pingTimer);
       cleanupMedia();
       wsRef.current?.close();
     };
@@ -412,6 +465,11 @@ export function CallProvider({ children }) {
 
   const startCall = useCallback(
     async (host, callType = 'video') => {
+      // Live video & audio calls require active Wi-Fi or Mobile Data
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        notify('No internet connection. Turn on Wi-Fi or Mobile Data to start a live call.', 'error');
+        return;
+      }
       const rate = Number(host.ratePerMinute || 30);
       if (offlineMode) {
         const bal = Number(user?.wallet_balance || 0);
@@ -478,6 +536,10 @@ export function CallProvider({ children }) {
 
   const acceptCall = () => {
     if (!callState) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      notify('No internet connection. Turn on Wi-Fi or Mobile Data to accept this call.', 'error');
+      return;
+    }
     sendWs({ type: 'call:accept', callUuid: callState.callUuid });
   };
 
@@ -530,23 +592,40 @@ export function CallProvider({ children }) {
 
   const switchCamera = async () => {
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
-    setFacingMode(nextFacing);
     if (!localStreamRef.current || !pcRef.current) return;
+    const oldVideoTracks = [...localStreamRef.current.getVideoTracks()];
+    if (oldVideoTracks.length === 0) return;
+
+    // Android phones often allow only ONE active camera session at a time:
+    // stop old track before opening the opposite camera, then replaceTrack cleanly.
     try {
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { exact: nextFacing } },
-      });
+      oldVideoTracks.forEach((t) => t.stop());
+      let newStream;
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: nextFacing } } });
+      } catch {
+        newStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: nextFacing } });
+      }
       const newTrack = newStream.getVideoTracks()[0];
       const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
       if (sender && newTrack) await sender.replaceTrack(newTrack);
-      localStreamRef.current.getVideoTracks().forEach((t) => {
-        t.stop();
-        localStreamRef.current.removeTrack(t);
-      });
+      oldVideoTracks.forEach((t) => localStreamRef.current.removeTrack(t));
       localStreamRef.current.addTrack(newTrack);
+      setFacingMode(nextFacing);
+      setCameraOff(false);
       setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
     } catch {
-      notify('Only one camera detected on this device', 'info');
+      // Restore previous camera gracefully if only one camera exists
+      try {
+        const restore = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
+        const rTrack = restore.getVideoTracks()[0];
+        const sender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+        if (sender && rTrack) await sender.replaceTrack(rTrack);
+        oldVideoTracks.forEach((t) => localStreamRef.current.removeTrack(t));
+        localStreamRef.current.addTrack(rTrack);
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+      } catch {}
+      notify('Only one camera available on this device', 'info');
     }
   };
 
@@ -554,6 +633,7 @@ export function CallProvider({ children }) {
     <CallContext.Provider
       value={{
         wsConnected,
+        networkInfo,
         callState,
         localStream,
         remoteStream,

@@ -20,6 +20,23 @@ export function attachSignalingServer(httpServer, app) {
   const activeCalls = new Map();
   // userId -> callUuid
   const userActiveCall = new Map();
+  // userId -> pending disconnect grace timer (for Wi-Fi <-> Mobile Data switches)
+  const disconnectTimers = new Map();
+
+  // Keepalive ping every 20s so Render/mobile proxies never drop active sockets
+  const heartbeat = setInterval(() => {
+    for (const set of socketsByUser.values()) {
+      for (const ws of set) {
+        if (ws.isAlive === false) {
+          ws.terminate();
+          continue;
+        }
+        ws.isAlive = false;
+        try { ws.ping(); } catch {}
+      }
+    }
+  }, 20000);
+  wss.on('close', () => clearInterval(heartbeat));
 
   function sendToUser(userId, payload) {
     const set = socketsByUser.get(Number(userId));
@@ -266,6 +283,16 @@ export function attachSignalingServer(httpServer, app) {
       return;
     }
 
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
+
+    // Cancel pending disconnect grace timer if user reconnected quickly (e.g. Wi-Fi <-> 4G)
+    const pendingTimer = disconnectTimers.get(user.id);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      disconnectTimers.delete(user.id);
+    }
+
     if (!socketsByUser.has(user.id)) {
       socketsByUser.set(user.id, new Set());
     }
@@ -282,6 +309,13 @@ export function attachSignalingServer(httpServer, app) {
       }
 
       try {
+        // 0. Client keepalive ping
+        if (msg.type === 'ping') {
+          ws.isAlive = true;
+          if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          return;
+        }
+
         // 1. Male initiates call
         if (msg.type === 'call:initiate') {
           if (user.role !== 'male') return;
@@ -517,17 +551,23 @@ export function attachSignalingServer(httpServer, app) {
         set.delete(ws);
         if (set.size === 0) {
           socketsByUser.delete(user.id);
-          // End active call if user's last socket closes unexpectedly
+          // Give 10s grace window for brief Wi-Fi <-> Mobile Data handoffs before ending active call
           const activeUuid = userActiveCall.get(user.id);
-          if (activeUuid) {
-            const call = activeCalls.get(activeUuid);
-            if (call) {
-              finalizeCall(
-                activeUuid,
-                call.status === 'connected' ? 'completed' : 'cancelled',
-                'peer_disconnected'
-              );
-            }
+          if (activeUuid && !disconnectTimers.has(user.id)) {
+            const timer = setTimeout(() => {
+              disconnectTimers.delete(user.id);
+              if (!socketsByUser.has(user.id)) {
+                const call = activeCalls.get(activeUuid);
+                if (call) {
+                  finalizeCall(
+                    activeUuid,
+                    call.status === 'connected' ? 'completed' : 'cancelled',
+                    'peer_disconnected'
+                  );
+                }
+              }
+            }, 10000);
+            disconnectTimers.set(user.id, timer);
           }
         }
       }

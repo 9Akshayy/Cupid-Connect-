@@ -16,21 +16,31 @@ export const config = {
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || '',
   uploadsDir: path.resolve(__dirname, '../uploads'),
   pgDataDir: path.resolve(__dirname, '../.pgdata'),
-  stunUrls: (process.env.STUN_URLS || 'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302')
+  stunUrls: (
+    process.env.STUN_URLS ||
+    'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302,stun:stun2.l.google.com:19302,stun:stun.cloudflare.com:3478'
+  )
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
-  turnUrl: process.env.TURN_URL || '',
+  turnUrls: (process.env.TURN_URLS || process.env.TURN_URL || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   turnUsername: process.env.TURN_USERNAME || '',
   turnCredential: process.env.TURN_CREDENTIAL || '',
   isRazorpayLive: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
 };
 
+export function hasTurnRelay() {
+  return config.turnUrls.length > 0 && Boolean(config.turnUsername && config.turnCredential);
+}
+
 export function getIceServers() {
-  const servers = [{ urls: config.stunUrls }];
-  if (config.turnUrl) {
+  const servers = config.stunUrls.map((url) => ({ urls: url }));
+  if (hasTurnRelay()) {
     servers.push({
-      urls: config.turnUrl,
+      urls: config.turnUrls,
       username: config.turnUsername,
       credential: config.turnCredential,
     });

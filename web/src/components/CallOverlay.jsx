@@ -26,6 +26,7 @@ export default function CallOverlay() {
     cameraOff,
     speakerMuted,
     mediaNotice,
+    networkInfo,
     acceptCall,
     rejectCall,
     cancelOrEndCall,
@@ -78,13 +79,13 @@ export default function CallOverlay() {
         {/* Always-present hidden audio element for reliable remote audio playback */}
         <audio ref={remoteAudioRef} autoPlay playsInline muted={speakerMuted} />
 
-        {/* Full-screen remote video or fallback portrait */}
+        {/* Full-screen remote video (muted so dedicated <audio> below is single echo-free output!) */}
         {isConnected && hasRemoteVideo ? (
           <video
             ref={remoteVideoRef}
             autoPlay
             playsInline
-            muted={speakerMuted}
+            muted
             className="absolute inset-0 h-full w-full object-cover"
           />
         ) : (
@@ -107,7 +108,11 @@ export default function CallOverlay() {
               <span>{callState.durationFormatted || '00:00:00'}</span>
             </div>
             <div className="block w-fit rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-purple-200 backdrop-blur-md">
-              {isConnected ? `WebRTC • ${callState.iceStatus || 'live'}` : isIncomingRinging ? 'Incoming Call' : 'Ringing...'}
+              {isConnected
+                ? `${callState.iceStatus || 'live'} • ${networkInfo?.online ? networkInfo.label : 'Offline'}`
+                : isIncomingRinging
+                ? 'Incoming Call'
+                : 'Ringing...'}
             </div>
           </div>
 
@@ -176,6 +181,12 @@ export default function CallOverlay() {
               </button>
             )}
           </div>
+
+          {!networkInfo?.online && (
+            <div className="rounded-xl bg-rose-600/90 border border-rose-300/40 px-3 py-1.5 text-[11px] font-bold text-white text-center backdrop-blur">
+              No Wi-Fi / Mobile Data detected — reconnecting...
+            </div>
+          )}
 
           {mediaNotice && (
             <div className="rounded-xl bg-black/55 border border-white/15 px-3 py-1.5 text-[11px] text-amber-200 text-center backdrop-blur">
