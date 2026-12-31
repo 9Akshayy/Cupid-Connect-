@@ -20,6 +20,8 @@ import {
   Trash2,
   Flag,
   Ban,
+  Video,
+  Phone,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useCall } from '../../context/CallContext';
@@ -30,7 +32,7 @@ import FaceLoginModal from '../../components/FaceLoginModal';
 
 export default function FemaleApp() {
   const { user, logout, refreshMe, notify, disableFaceLogin } = useAuth();
-  const { lastCallEndedAt } = useCall();
+  const { lastCallEndedAt, startCall } = useCall();
   const [showFaceEnroll, setShowFaceEnroll] = useState(false);
   const [tab, setTab] = useState('home'); // home | incoming | earnings | withdrawals | profile
   const [dash, setDash] = useState(null);
@@ -514,13 +516,31 @@ export default function FemaleApp() {
                         <div className="text-[10px] font-bold uppercase text-slate-400">{c.durationFormatted} • {c.status}</div>
                       </div>
                     </div>
-                    <div className="flex justify-end gap-3 pt-1 border-t border-purple-50 text-[10px] font-bold">
-                      <button onClick={() => handleReportCaller(c.peer, c.id)} className="inline-flex items-center gap-0.5 text-amber-700">
-                        <Flag className="h-3 w-3" /> Report
-                      </button>
-                      <button onClick={() => handleBlockCaller(c.peer)} className="inline-flex items-center gap-0.5 text-rose-600">
-                        <Ban className="h-3 w-3" /> Block
-                      </button>
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-purple-50 text-[10px] font-bold">
+                      <div className="flex gap-1.5">
+                        <button
+                          onClick={() => startCall(c.peer, 'video')}
+                          aria-label={`Video call ${c.peer?.name}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-purple-100 px-2 py-1 text-purple-700 hover:bg-purple-200"
+                        >
+                          <Video className="h-3 w-3" /> Video
+                        </button>
+                        <button
+                          onClick={() => startCall(c.peer, 'audio')}
+                          aria-label={`Audio call ${c.peer?.name}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-1 text-emerald-700 hover:bg-emerald-200"
+                        >
+                          <Phone className="h-3 w-3" /> Audio
+                        </button>
+                      </div>
+                      <div className="flex gap-3">
+                        <button onClick={() => handleReportCaller(c.peer, c.id)} className="inline-flex items-center gap-0.5 text-amber-700">
+                          <Flag className="h-3 w-3" /> Report
+                        </button>
+                        <button onClick={() => handleBlockCaller(c.peer)} className="inline-flex items-center gap-0.5 text-rose-600">
+                          <Ban className="h-3 w-3" /> Block
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))

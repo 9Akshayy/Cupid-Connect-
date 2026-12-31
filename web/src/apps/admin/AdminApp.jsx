@@ -50,6 +50,7 @@ export default function AdminApp() {
   const [reports, setReports] = useState([]);
   const [settings, setSettings] = useState([]);
   const [settingsDraft, setSettingsDraft] = useState({});
+  const [metrics, setMetrics] = useState(null);
 
   const [showAddHost, setShowAddHost] = useState(false);
   const [newHost, setNewHost] = useState({
@@ -92,8 +93,9 @@ export default function AdminApp() {
   const loadLedger = useCallback(async () => setLedger((await apiFetch('/api/admin/ledger')).entries || []), []);
   const loadReports = useCallback(async () => setReports((await apiFetch('/api/admin/reports')).reports || []), []);
   const loadSettings = useCallback(async () => {
-    const d = await apiFetch('/api/admin/settings');
+    const [d, m] = await Promise.all([apiFetch('/api/admin/settings'), apiFetch('/api/admin/metrics')]);
     setSettings(d.settings || []);
+    setMetrics(m);
     const map = {};
     (d.settings || []).forEach((s) => (map[s.key] = s.value));
     setSettingsDraft(map);
@@ -847,24 +849,41 @@ export default function AdminApp() {
           </div>
         )}
 
-        {/* SETTINGS */}
+        {/* SETTINGS & MONITORING */}
         {section === 'settings' && (
-          <div className="cupid-card rounded-3xl p-6 max-w-2xl space-y-4">
-            {settings.map((s) => (
-              <div key={s.key}>
-                <label className="block text-xs font-extrabold text-purple-800 mb-1">{s.key}</label>
-                <input className="input-field" value={settingsDraft[s.key] ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, [s.key]: e.target.value })} />
-                <p className="text-[11px] text-slate-500 mt-0.5">{s.description}</p>
+          <div className="grid gap-5 lg:grid-cols-12">
+            <div className="cupid-card rounded-3xl p-6 lg:col-span-7 space-y-4">
+              {settings.map((s) => (
+                <div key={s.key}>
+                  <label className="block text-xs font-extrabold text-purple-800 mb-1">{s.key}</label>
+                  <input className="input-field" value={settingsDraft[s.key] ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, [s.key]: e.target.value })} />
+                  <p className="text-[11px] text-slate-500 mt-0.5">{s.description}</p>
+                </div>
+              ))}
+              <button
+                onClick={() => runAction(async () => {
+                  await apiFetch('/api/admin/settings', { method: 'PUT', body: { settings: settingsDraft } });
+                }, 'Settings saved!')}
+                className="btn-primary"
+              >
+                Save Settings
+              </button>
+            </div>
+            {metrics && (
+              <div className="cupid-card rounded-3xl p-6 lg:col-span-5 space-y-3 h-fit">
+                <h3 className="text-base font-extrabold text-[#1E1646]">System & Call Diagnostics</h3>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Environment</div><div className="font-extrabold uppercase">{metrics.env}</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Database</div><div className="font-extrabold uppercase">{metrics.dbMode}</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Payments</div><div className="font-extrabold text-[11px]">{metrics.paymentMode}</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">TURN Relay</div><div className={`font-extrabold ${metrics.hasTurnRelay ? 'text-emerald-600' : 'text-amber-600'}`}>{metrics.hasTurnRelay ? 'Active' : 'Missing'}</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Memory (RSS / Heap)</div><div className="font-extrabold">{metrics.memoryMb?.rss} / {metrics.memoryMb?.heapUsed} MB</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Uptime / Sockets</div><div className="font-extrabold">{metrics.uptimeSec}s / {metrics.connectedSockets}</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Calls (Att / Conn / Fail)</div><div className="font-extrabold">{metrics.calls?.attempted || 0} / {metrics.calls?.connected || 0} / {metrics.calls?.failed || 0}</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">API Errors</div><div className="font-extrabold">{metrics.apiErrors || 0}</div></div>
+                </div>
               </div>
-            ))}
-            <button
-              onClick={() => runAction(async () => {
-                await apiFetch('/api/admin/settings', { method: 'PUT', body: { settings: settingsDraft } });
-              }, 'Settings saved!')}
-              className="btn-primary"
-            >
-              Save Settings
-            </button>
+            )}
           </div>
         )}
       </main>

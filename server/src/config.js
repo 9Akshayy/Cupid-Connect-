@@ -1,15 +1,31 @@
 import dotenv from 'dotenv';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
+const nodeEnv = process.env.NODE_ENV || 'development';
+let jwtSecret = process.env.JWT_SECRET || '';
+if (!jwtSecret) {
+  if (nodeEnv === 'production') {
+    console.warn('[SECURITY] JWT_SECRET is not set in production! Generating ephemeral secret — set JWT_SECRET in Render env vars to keep sessions persistent.');
+    jwtSecret = crypto.randomBytes(48).toString('hex');
+  } else {
+    jwtSecret = 'cupidconnect-dev-only-jwt-secret-9f8e7d6c5b4a';
+  }
+}
+
 export const config = {
   port: Number(process.env.PORT || 4000),
-  nodeEnv: process.env.NODE_ENV || 'development',
-  jwtSecret: process.env.JWT_SECRET || 'vela-dev-super-secret-change-in-production-9f8e7d6c5b4a',
+  nodeEnv,
+  jwtSecret,
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  corsOrigins: (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   databaseUrl: process.env.DATABASE_URL || '',
   razorpayKeyId: process.env.RAZORPAY_KEY_ID || '',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET || '',

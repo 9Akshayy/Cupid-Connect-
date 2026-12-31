@@ -53,44 +53,57 @@ export async function apiFetch(path, options = {}) {
   }
 
   const fullUrl = path.startsWith('http') ? path : `${getApiBaseUrl()}${path}`;
-  const controller = new AbortController();
-  const timeoutMs = options.timeoutMs || REQUEST_TIMEOUT_MS;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const method = String(options.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' && !options.noRetry ? 2 : 1;
 
-  try {
-    const res = await fetch(fullUrl, {
-      ...options,
-      headers,
-      signal: controller.signal,
-      body: isFormData ? options.body : options.body ? JSON.stringify(options.body) : undefined,
-    });
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutMs = options.timeoutMs || REQUEST_TIMEOUT_MS;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(fullUrl, {
+        ...options,
+        headers,
+        signal: controller.signal,
+        body: isFormData ? options.body : options.body ? JSON.stringify(options.body) : undefined,
+      });
 
-    if (res.headers.get('content-type')?.includes('text/csv')) {
-      if (!res.ok) throw new Error('Export failed');
-      return res.text();
-    }
+      if (res.headers.get('content-type')?.includes('text/csv')) {
+        if (!res.ok) throw new Error('Export failed');
+        return res.text();
+      }
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const err = new Error(data.error || `Request failed (${res.status})`);
-      err.status = res.status;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (attempt < maxAttempts && [502, 503, 504].includes(res.status)) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
+        const err = new Error(data.error || `Request failed (${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    } catch (err) {
+      const isTransient = err.name === 'AbortError' || err instanceof TypeError || /Failed to fetch|NetworkError/i.test(err.message || '');
+      if (attempt < maxAttempts && isTransient) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      if (err.name === 'AbortError') {
+        const tErr = new Error('Server connection timed out. Please check Wi-Fi or Server URL.');
+        tErr.isNetworkError = true;
+        throw tErr;
+      }
+      if (err instanceof TypeError || /Failed to fetch|NetworkError/i.test(err.message || '')) {
+        const nErr = new Error('Cannot reach backend server right now.');
+        nErr.isNetworkError = true;
+        throw nErr;
+      }
       throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    return data;
-  } catch (err) {
-    if (err.name === 'AbortError') {
-      const tErr = new Error('Server connection timed out. Please check Wi-Fi or Server URL.');
-      tErr.isNetworkError = true;
-      throw tErr;
-    }
-    if (err instanceof TypeError || /Failed to fetch|NetworkError/i.test(err.message || '')) {
-      const nErr = new Error('Cannot reach backend server right now.');
-      nErr.isNetworkError = true;
-      throw nErr;
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

@@ -10,6 +10,7 @@ const schemaPath = path.join(__dirname, 'schema.sql');
 
 let driver = null;
 let mode = 'pglite';
+let txQueue = Promise.resolve();
 
 export function getDbMode() {
   return mode;
@@ -19,11 +20,20 @@ export async function initDb() {
   if (driver) return driver;
 
   if (config.databaseUrl) {
-    const pool = new pg.Pool({ connectionString: config.databaseUrl });
+    const pool = new pg.Pool({
+      connectionString: config.databaseUrl,
+      max: Number(process.env.PG_POOL_MAX || 20),
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    });
+    pool.on('error', (err) => {
+      console.error('[DB Pool Error]', err?.message || err);
+    });
     await pool.query('SELECT 1');
     driver = {
       query: (text, params) => pool.query(text, params),
       exec: (sql) => pool.query(sql),
+      pool,
       close: () => pool.end(),
     };
     mode = 'postgres';
@@ -35,6 +45,7 @@ export async function initDb() {
     driver = {
       query: (text, params = []) => pglite.query(text, params),
       exec: (sql) => pglite.exec(sql),
+      pool: null,
       close: () => pglite.close(),
     };
     mode = 'pglite';
@@ -53,15 +64,48 @@ export async function query(text, params = []) {
   return driver.query(text, params);
 }
 
+/**
+ * Atomic transaction helper:
+ * - External PostgreSQL: acquires a dedicated PoolClient so BEGIN/COMMIT/ROLLBACK stay on ONE connection
+ * - Embedded PGlite: serializes transactions through a promise queue so concurrent requests never interleave
+ */
 export async function withTransaction(fn) {
-  await query('BEGIN');
+  if (!driver) {
+    await initDb();
+  }
+
+  if (mode === 'postgres' && driver.pool) {
+    const client = await driver.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn({ query: (text, params = []) => client.query(text, params) });
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // Serialized PGlite transaction queue
+  let release;
+  const prev = txQueue;
+  txQueue = new Promise((resolve) => {
+    release = resolve;
+  });
+  await prev;
   try {
-    const result = await fn({ query });
-    await query('COMMIT');
+    await driver.query('BEGIN');
+    const result = await fn({ query: (text, params = []) => driver.query(text, params) });
+    await driver.query('COMMIT');
     return result;
   } catch (err) {
-    await query('ROLLBACK');
+    await driver.query('ROLLBACK').catch(() => {});
     throw err;
+  } finally {
+    release();
   }
 }
 

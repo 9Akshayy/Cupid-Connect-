@@ -11,45 +11,88 @@ router.get('/ice-config', authenticate, (_req, res) => {
   res.json({ iceServers: getIceServers(), hasTurnRelay: hasTurnRelay() });
 });
 
-// POST /api/calls/preflight — Check if male can call female host right now
-router.post('/preflight', authenticate, requireRole('male'), async (req, res) => {
+// POST /api/calls/preflight — Check boy-to-girl OR girl-to-boy callback eligibility
+router.post('/preflight', authenticate, requireRole('male', 'female'), async (req, res) => {
   try {
-    const femaleUserId = Number(req.body.femaleUserId);
     const callType = req.body.callType === 'audio' ? 'audio' : 'video';
+    const isFemaleCaller = req.user.role === 'female';
+    const targetUserId = Number(isFemaleCaller ? req.body.targetUserId || req.body.maleUserId : req.body.femaleUserId || req.body.targetUserId);
 
+    if (!targetUserId || targetUserId === req.user.id) {
+      return res.json({ allowed: false, reason: 'INVALID_TARGET', message: 'Invalid call recipient.' });
+    }
+
+    const isUserInCall = req.app.get('isUserInCall');
+    if (isUserInCall?.(req.user.id)) {
+      return res.json({ allowed: false, reason: 'CALLER_BUSY', message: 'You already have an active call session.' });
+    }
+
+    // Check mutual blocks first
+    const blockRes = await query(
+      `SELECT 1 FROM blocks
+       WHERE (blocker_id = $1 AND blocked_user_id = $2) OR (blocker_id = $2 AND blocked_user_id = $1)`,
+      [req.user.id, targetUserId]
+    );
+    if (blockRes.rows.length > 0) {
+      return res.json({ allowed: false, reason: 'BLOCKED', message: 'Calling is disabled between these accounts.' });
+    }
+
+    const defaultRate = Number(await getSetting('call_rate_per_minute', '30', query));
+
+    if (isFemaleCaller) {
+      // Girl-to-boy callback: host must be approved+verified, male must have interacted & be active with ≥ 1 min wallet
+      const fpRes = await query('SELECT approval_status, id_verified, rate_per_minute FROM female_profiles WHERE user_id = $1', [req.user.id]);
+      const fp = fpRes.rows[0];
+      if (!fp || fp.approval_status !== 'approved' || !fp.id_verified) {
+        return res.json({ allowed: false, reason: 'HOST_UNAPPROVED', message: 'Your host profile must be approved before calling.' });
+      }
+      const maleRes = await query(`SELECT id, public_id, full_name, photo_url, status, wallet_balance FROM users WHERE id = $1 AND role = 'male'`, [targetUserId]);
+      const male = maleRes.rows[0];
+      if (!male || male.status !== 'active') {
+        return res.json({ allowed: false, reason: 'USER_UNAVAILABLE', message: 'This user is currently unavailable.' });
+      }
+      const priorRes = await query(
+        `SELECT 1 FROM call_sessions WHERE male_user_id = $1 AND female_user_id = $2 LIMIT 1`,
+        [male.id, req.user.id]
+      );
+      if (priorRes.rows.length === 0) {
+        return res.json({ allowed: false, reason: 'NO_PRIOR_INTERACTION', message: 'You can call back users from your call history.' });
+      }
+      if (isUserInCall?.(male.id)) {
+        return res.json({ allowed: false, reason: 'USER_BUSY', message: `${male.full_name} is currently on another call.` });
+      }
+      const isSocketOnline = req.app.get('isUserSocketOnline')?.(male.id);
+      if (!isSocketOnline) {
+        return res.json({ allowed: false, reason: 'USER_OFFLINE', message: `${male.full_name} is currently offline.` });
+      }
+      const effectiveRate = Number(fp.rate_per_minute || defaultRate || 30);
+      if (Number(male.wallet_balance || 0) < effectiveRate) {
+        return res.json({ allowed: false, reason: 'USER_LOW_BALANCE', message: `${male.full_name} does not have enough wallet balance for a call right now.` });
+      }
+      return res.json({
+        allowed: true,
+        callType,
+        ratePerMinute: effectiveRate,
+        peer: { id: male.id, publicId: male.public_id, fullName: male.full_name, photoUrl: male.photo_url },
+      });
+    }
+
+    // Standard Boy-to-Girl calling
     const hostRes = await query(
       `SELECT u.id, u.public_id, u.full_name, u.photo_url, u.status,
               fp.is_online, fp.approval_status, fp.id_verified, fp.rate_per_minute
        FROM users u
        JOIN female_profiles fp ON fp.user_id = u.id
        WHERE u.id = $1 AND u.role = 'female'`,
-      [femaleUserId]
+      [targetUserId]
     );
     const host = hostRes.rows[0];
     if (!host || host.status !== 'active' || host.approval_status !== 'approved' || !host.id_verified) {
       return res.json({ allowed: false, reason: 'HOST_UNAVAILABLE', message: 'This host is currently unavailable.' });
     }
-
-    // Check if blocked either direction
-    const blockRes = await query(
-      `SELECT 1 FROM blocks
-       WHERE (blocker_id = $1 AND blocked_user_id = $2) OR (blocker_id = $2 AND blocked_user_id = $1)`,
-      [req.user.id, femaleUserId]
-    );
-    if (blockRes.rows.length > 0) {
-      return res.json({ allowed: false, reason: 'BLOCKED', message: 'Calling is disabled between these accounts.' });
-    }
-
-    // Check if either user is already in an active or ringing call (prevent duplicate calls!)
-    const isUserInCall = req.app.get('isUserInCall');
-    if (isUserInCall?.(req.user.id)) {
-      return res.json({ allowed: false, reason: 'CALLER_BUSY', message: 'You already have an active call session.' });
-    }
-    if (isUserInCall?.(femaleUserId)) {
+    if (isUserInCall?.(targetUserId)) {
       return res.json({ allowed: false, reason: 'HOST_BUSY', message: `${host.full_name} is currently on another call. Please try again shortly.` });
     }
-
-    // Check host availability BEFORE asking the caller to recharge
     if (!host.is_online) {
       return res.json({
         allowed: false,
@@ -58,9 +101,7 @@ router.post('/preflight', authenticate, requireRole('male'), async (req, res) =>
       });
     }
 
-    // Check male caller wallet balance for at least 1 minute at ₹30/min (or configured call rate)
-    const callRate = Number(await getSetting('call_rate_per_minute', '30', query));
-    const effectiveRate = Number(host.rate_per_minute || callRate || 30);
+    const effectiveRate = Number(host.rate_per_minute || defaultRate || 30);
     const balRes = await query('SELECT wallet_balance FROM users WHERE id = $1', [req.user.id]);
     const walletBalance = Number(balRes.rows[0]?.wallet_balance || 0);
 
@@ -80,17 +121,8 @@ router.post('/preflight', authenticate, requireRole('male'), async (req, res) =>
       allowed: true,
       callType,
       ratePerMinute: effectiveRate,
-      wallet: {
-        balance: Number(walletBalance.toFixed(2)),
-        availableMinutes,
-      },
-      host: {
-        id: host.id,
-        publicId: host.public_id,
-        fullName: host.full_name,
-        photoUrl: host.photo_url,
-        ratePerMinute: effectiveRate,
-      },
+      wallet: { balance: Number(walletBalance.toFixed(2)), availableMinutes },
+      host: { id: host.id, publicId: host.public_id, fullName: host.full_name, photoUrl: host.photo_url, ratePerMinute: effectiveRate },
     });
   } catch (err) {
     console.error('Preflight error:', err);

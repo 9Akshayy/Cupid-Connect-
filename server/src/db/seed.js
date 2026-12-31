@@ -12,6 +12,7 @@ export async function seedDatabase() {
     ['fair_usage_warning_minutes', '100', 'Admin economics alert threshold for connected minutes per ₹499 plan'],
     ['business_model_mode', 'hybrid_sustainable', 'Economics mode: subscription_only or hybrid_sustainable (with fair-usage monitoring & host payout pool)'],
     ['max_single_call_minutes', '60', 'Safety cap per single call session in minutes'],
+    ['call_ring_timeout_seconds', '45', 'Seconds before an unanswered incoming call automatically expires as missed'],
   ];
 
   for (const [key, value, description] of defaultSettings) {

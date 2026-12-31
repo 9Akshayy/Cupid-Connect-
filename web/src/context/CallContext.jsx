@@ -24,10 +24,12 @@ export function CallProvider({ children }) {
   const isCallerRef = useRef(false);
   const mediaConnectedSentRef = useRef(false);
   const iceFailTimerRef = useRef(null);
+  const statsTimerRef = useRef(null);
 
   const [wsConnected, setWsConnected] = useState(false);
   const [callState, setCallState] = useState(null);
   const [lastCallEndedAt, setLastCallEndedAt] = useState(0);
+  const [qualityInfo, setQualityInfo] = useState({ label: '', rttMs: null });
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [micMuted, setMicMuted] = useState(false);
@@ -59,8 +61,29 @@ export function CallProvider({ children }) {
   };
   const [networkInfo, setNetworkInfo] = useState(() => readNetworkInfo());
 
+  const applyAdaptiveBitrate = useCallback(async (pc) => {
+    if (!pc || typeof pc.getSenders !== 'function') return;
+    const conn = typeof navigator !== 'undefined' ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
+    const eff = conn?.effectiveType || '4g';
+    const maxBitrate = eff === 'slow-2g' || eff === '2g' ? 180_000 : eff === '3g' ? 480_000 : 1_500_000;
+    const maxFramerate = eff === 'slow-2g' || eff === '2g' ? 15 : eff === '3g' ? 24 : 30;
+    for (const sender of pc.getSenders()) {
+      if (sender.track?.kind !== 'video' || !sender.getParameters || !sender.setParameters) continue;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+        params.encodings[0].maxBitrate = maxBitrate;
+        params.encodings[0].maxFramerate = maxFramerate;
+        await sender.setParameters(params);
+      } catch {}
+    }
+  }, []);
+
   useEffect(() => {
-    const sync = () => setNetworkInfo(readNetworkInfo());
+    const sync = () => {
+      setNetworkInfo(readNetworkInfo());
+      if (pcRef.current) applyAdaptiveBitrate(pcRef.current);
+    };
     window.addEventListener('online', sync);
     window.addEventListener('offline', sync);
     const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
@@ -70,7 +93,7 @@ export function CallProvider({ children }) {
       window.removeEventListener('offline', sync);
       conn?.removeEventListener?.('change', sync);
     };
-  }, []);
+  }, [applyAdaptiveBitrate]);
 
   const sendWs = useCallback((payload) => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -87,9 +110,18 @@ export function CallProvider({ children }) {
     }
   };
 
+  const clearStatsTimer = () => {
+    if (statsTimerRef.current) {
+      clearInterval(statsTimerRef.current);
+      statsTimerRef.current = null;
+    }
+  };
+
   const cleanupMedia = useCallback(() => {
     stopRinging();
     clearIceFailTimer();
+    clearStatsTimer();
+    setQualityInfo({ label: '', rttMs: null });
     initiatingRef.current = false;
     isCallerRef.current = false;
     mediaConnectedSentRef.current = false;
@@ -246,6 +278,27 @@ export function CallProvider({ children }) {
           // Confirm genuine media link to server ONLY when WebRTC actually connects!
           if (combined === 'connected') {
             clearIceFailTimer();
+            applyAdaptiveBitrate(pc);
+            if (!statsTimerRef.current) {
+              statsTimerRef.current = setInterval(async () => {
+                if (!pcRef.current || pcRef.current.connectionState !== 'connected') return;
+                try {
+                  const st = await pcRef.current.getStats();
+                  let rttMs = null;
+                  let height = 0;
+                  st.forEach((s) => {
+                    if (s.type === 'candidate-pair' && s.state === 'succeeded' && s.currentRoundTripTime !== undefined) {
+                      rttMs = Math.round(s.currentRoundTripTime * 1000);
+                    }
+                    if (s.type === 'inbound-rtp' && s.kind === 'video' && s.frameHeight) {
+                      height = s.frameHeight;
+                    }
+                  });
+                  const label = callTypeRef.current === 'audio' ? 'Audio' : height >= 720 ? 'HD' : height > 0 ? 'SD' : 'Live';
+                  setQualityInfo({ label, rttMs });
+                } catch {}
+              }, 4000);
+            }
             if (!mediaConnectedSentRef.current) {
               mediaConnectedSentRef.current = true;
               sendWs({ type: 'webrtc:connected', callUuid });
@@ -291,7 +344,7 @@ export function CallProvider({ children }) {
 
       return pcPromiseRef.current;
     },
-    [acquireLocalMedia, facingMode, sendWs, triggerIceRestart]
+    [acquireLocalMedia, applyAdaptiveBitrate, facingMode, sendWs, triggerIceRestart]
   );
 
   // Authenticated WebSocket lifecycle
@@ -594,7 +647,7 @@ export function CallProvider({ children }) {
   }, [user?.id, user?.role, cleanupMedia, ensurePeerConnection, flushIceCandidates, notify, refreshMe, sendWs, updateWalletBalance, triggerIceRestart]);
 
   const startCall = useCallback(
-    async (host, callType = 'video') => {
+    async (target, callType = 'video') => {
       unlockRingAudio();
       if (callStateRef.current || initiatingRef.current) {
         notify('A call is already in progress.', 'info');
@@ -605,33 +658,38 @@ export function CallProvider({ children }) {
         return;
       }
       initiatingRef.current = true;
-      const rate = Number(host.ratePerMinute || 30);
+      const isFemaleCaller = user?.role === 'female';
+      const rate = Number(target.ratePerMinute || 30);
       try {
+        const payload = isFemaleCaller
+          ? { targetUserId: target.id, maleUserId: target.id, callType }
+          : { femaleUserId: target.id, targetUserId: target.id, callType };
         const check = await apiFetch('/api/calls/preflight', {
           method: 'POST',
-          body: { femaleUserId: host.id, callType },
+          body: payload,
         });
         if (!check.allowed) {
           initiatingRef.current = false;
           if (
-            check.reason === 'INSUFFICIENT_BALANCE' ||
-            check.reason === 'SUBSCRIPTION_REQUIRED' ||
-            check.reason === 'SUBSCRIPTION_EXPIRED' ||
-            check.reason === 'HOURS_EXHAUSTED'
+            !isFemaleCaller &&
+            (check.reason === 'INSUFFICIENT_BALANCE' ||
+              check.reason === 'SUBSCRIPTION_REQUIRED' ||
+              check.reason === 'SUBSCRIPTION_EXPIRED' ||
+              check.reason === 'HOURS_EXHAUSTED')
           ) {
             setSubscriptionPrompt({
               reason: check.reason,
               ratePerMinute: check.ratePerMinute || rate,
               walletBalance: check.walletBalance ?? Number(user?.wallet_balance || 0),
               message: check.message,
-              pendingCall: { host, callType },
+              pendingCall: { host: target, callType },
             });
             return;
           }
           notify(check.message || 'Unable to start call right now', 'error');
           return;
         }
-        const sent = sendWs({ type: 'call:initiate', femaleUserId: host.id, callType });
+        const sent = sendWs({ type: 'call:initiate', ...payload });
         if (!sent) {
           initiatingRef.current = false;
           notify('Connecting to live call server... please try again in a moment.', 'error');
@@ -641,7 +699,7 @@ export function CallProvider({ children }) {
         notify(err.message || 'Call check failed', 'error');
       }
     },
-    [notify, sendWs, user?.wallet_balance]
+    [notify, sendWs, user?.role, user?.wallet_balance]
   );
 
   const acceptCall = () => {
@@ -739,6 +797,7 @@ export function CallProvider({ children }) {
       value={{
         wsConnected,
         networkInfo,
+        qualityInfo,
         callState,
         lastCallEndedAt,
         localStream,

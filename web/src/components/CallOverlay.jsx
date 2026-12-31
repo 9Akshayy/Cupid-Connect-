@@ -27,6 +27,7 @@ export default function CallOverlay() {
     speakerMuted,
     mediaNotice,
     networkInfo,
+    qualityInfo,
     acceptCall,
     rejectCall,
     cancelOrEndCall,
@@ -64,6 +65,18 @@ export default function CallOverlay() {
     }
   }, [remoteStream, remoteTrackCount, callState?.status]);
 
+  useEffect(() => {
+    const onVis = () => {
+      if (!document.hidden) {
+        localVideoRef.current?.play?.().catch(() => {});
+        remoteVideoRef.current?.play?.().catch(() => {});
+        remoteAudioRef.current?.play?.().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
   if (!callState) return null;
 
   const isIncomingRinging = callState.direction === 'incoming' && callState.status === 'ringing';
@@ -75,10 +88,14 @@ export default function CallOverlay() {
   const hasLocalVideo = isVideo && localStream?.getVideoTracks()?.length > 0 && !cameraOff;
   const peerName = callState.peer?.name || 'Someone';
 
+  const qualityTag = qualityInfo?.label
+    ? ` • ${qualityInfo.label}${qualityInfo.rttMs !== null ? ` ${qualityInfo.rttMs}ms` : ''}`
+    : '';
+
   const statusPillText = isConnected
     ? isReconnecting
       ? `Reconnecting... • ${networkInfo?.online ? networkInfo.label : 'Offline'}`
-      : `Connected • ${networkInfo?.online ? networkInfo.label : 'Offline'}`
+      : `Connected • ${networkInfo?.online ? networkInfo.label : 'Offline'}${qualityTag}`
     : isConnecting
     ? `Connecting live ${isVideo ? 'video' : 'audio'}...`
     : isIncomingRinging
@@ -226,7 +243,11 @@ export default function CallOverlay() {
           {isIncomingRinging ? (
             <div className="flex flex-col items-center gap-3 pt-1">
               <p className="text-xs bg-black/60 px-4 py-1.5 rounded-full">
-                Earn <strong>{formatINR(callState.ratePerMinute || 30)}/min</strong> once connected
+                {user?.role === 'female' ? (
+                  <>Earn <strong>{formatINR(callState.ratePerMinute || 30)}/min</strong> once connected</>
+                ) : (
+                  <>Call rate <strong>{formatINR(callState.ratePerMinute || 30)}/min</strong> once connected</>
+                )}
               </p>
               <div className="flex items-center gap-12">
                 <div className="flex flex-col items-center gap-1.5">

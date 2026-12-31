@@ -8,6 +8,7 @@ server/.env
 server/.pgdata/
 server/uploads/*
 !server/uploads/.gitkeep
+backups/
 
 # Build outputs
 web/dist/

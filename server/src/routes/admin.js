@@ -3,6 +3,8 @@ import bcrypt from 'bcryptjs';
 import { query, withTransaction, generatePublicId } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { calculateAge, formatSeconds } from '../utils/helpers.js';
+import { config, hasTurnRelay } from '../config.js';
+import { getDbMode } from '../db/index.js';
 
 const router = express.Router();
 
@@ -548,6 +550,27 @@ router.put('/reports/:id', async (req, res) => {
   const upd = await query('UPDATE reports SET status = $1 WHERE id = $2 RETURNING id', [status, Number(req.params.id)]);
   if (!upd.rows[0]) return res.status(404).json({ error: 'Report not found' });
   res.json({ message: `Report marked ${status}` });
+});
+
+// Operational Monitoring & Reliability Diagnostics (Admin only — zero private media/PII)
+router.get('/metrics', async (req, res) => {
+  const mem = process.memoryUsage();
+  const callMetrics = req.app.get('getCallMetrics')?.() || {};
+  res.json({
+    env: config.nodeEnv,
+    dbMode: getDbMode(),
+    paymentMode: config.isRazorpayLive ? 'razorpay_live' : 'sandbox_hmac_verified',
+    hasTurnRelay: hasTurnRelay(),
+    uptimeSec: Math.round(process.uptime()),
+    memoryMb: {
+      rss: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
+      heapUsed: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,
+    },
+    connectedSockets: req.app.get('getConnectedSocketCount')?.() || 0,
+    liveCalls: req.app.get('getLiveCallCount')?.() || 0,
+    apiErrors: req.app.get('getApiErrorCount')?.() || 0,
+    calls: callMetrics,
+  });
 });
 
 // Platform Settings

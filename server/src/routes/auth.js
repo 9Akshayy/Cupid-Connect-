@@ -6,10 +6,13 @@ import fs from 'fs';
 import { z } from 'zod';
 import { query, generatePublicId, withTransaction } from '../db/index.js';
 import { authenticate, signToken } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/rateLimit.js';
 import { calculateAge, isAdult, getActiveSubscription, getSetting } from '../utils/helpers.js';
 import { config } from '../config.js';
 
 const router = express.Router();
+const authLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: 'Too many authentication attempts. Please wait a minute and retry.' });
+const recoveryLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: 'Too many password recovery attempts. Please wait a minute.' });
 
 fs.mkdirSync(config.uploadsDir, { recursive: true });
 
@@ -57,7 +60,7 @@ const registerSchema = z.object({
 });
 
 // POST /api/auth/register — Zero OTP, Zero Email
-router.post('/register', upload.single('photo'), async (req, res) => {
+router.post('/register', authLimiter, upload.single('photo'), async (req, res) => {
   try {
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -156,7 +159,7 @@ router.post('/register', upload.single('photo'), async (req, res) => {
 });
 
 // POST /api/auth/login — User ID or Username + Password ONLY
-router.post('/login', async (req, res) => {
+router.post('/login', authLimiter, async (req, res) => {
   try {
     const identifier = String(req.body.identifier || '').trim();
     const password = String(req.body.password || '');
@@ -221,7 +224,7 @@ router.post('/login', async (req, res) => {
 });
 
 // POST /api/auth/forgot-password/lookup — Fetch security question (no OTP / no email)
-router.post('/forgot-password/lookup', async (req, res) => {
+router.post('/forgot-password/lookup', recoveryLimiter, async (req, res) => {
   const identifier = String(req.body.identifier || '').trim();
   if (!identifier) {
     return res.status(400).json({ error: 'Enter your User ID or Username' });
@@ -242,7 +245,7 @@ router.post('/forgot-password/lookup', async (req, res) => {
 });
 
 // POST /api/auth/forgot-password/reset — Reset using DOB + Security Answer (no OTP / no email)
-router.post('/forgot-password/reset', async (req, res) => {
+router.post('/forgot-password/reset', recoveryLimiter, async (req, res) => {
   try {
     const { identifier, dateOfBirth, securityAnswer, newPassword } = req.body || {};
     if (!identifier || !dateOfBirth || !securityAnswer || !newPassword || String(newPassword).length < 6) {
@@ -324,7 +327,7 @@ router.delete('/face', authenticate, async (req, res) => {
 });
 
 // POST /api/auth/face/login — Sign in using enrolled Face Login descriptor
-router.post('/face/login', async (req, res) => {
+router.post('/face/login', authLimiter, async (req, res) => {
   try {
     const descriptor = req.body?.descriptor;
     const identifier = String(req.body?.identifier || '').trim();

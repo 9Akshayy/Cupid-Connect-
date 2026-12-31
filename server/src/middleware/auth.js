@@ -35,6 +35,9 @@ export async function authenticate(req, res, next) {
     if (user.status === 'suspended') {
       return res.status(403).json({ error: 'Account is suspended. Contact platform support.' });
     }
+    if (user.status === 'inactive') {
+      return res.status(403).json({ error: 'Account is deactivated. Contact platform support.' });
+    }
     req.user = user;
     next();
   } catch {
