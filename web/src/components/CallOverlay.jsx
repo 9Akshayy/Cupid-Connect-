@@ -67,21 +67,32 @@ export default function CallOverlay() {
   if (!callState) return null;
 
   const isIncomingRinging = callState.direction === 'incoming' && callState.status === 'ringing';
-  const isOutgoingRinging = callState.direction === 'outgoing' && callState.status === 'ringing';
+  const isConnecting = callState.status === 'connecting';
   const isConnected = callState.status === 'connected';
+  const isReconnecting = isConnected && (callState.iceStatus === 'reconnecting' || callState.iceStatus === 'failed');
   const isVideo = callState.callType === 'video';
   const hasRemoteVideo = isVideo && remoteStream?.getVideoTracks()?.length > 0;
   const hasLocalVideo = isVideo && localStream?.getVideoTracks()?.length > 0 && !cameraOff;
+  const peerName = callState.peer?.name || 'Someone';
+
+  const statusPillText = isConnected
+    ? isReconnecting
+      ? `Reconnecting... • ${networkInfo?.online ? networkInfo.label : 'Offline'}`
+      : `Connected • ${networkInfo?.online ? networkInfo.label : 'Offline'}`
+    : isConnecting
+    ? `Connecting live ${isVideo ? 'video' : 'audio'}...`
+    : isIncomingRinging
+    ? `Incoming ${isVideo ? 'Video' : 'Audio'} Call`
+    : 'Ringing...';
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-md">
-      {/* Proper Android Portrait Call Shell */}
       <div className="relative h-full w-full max-w-[430px] flex flex-col justify-between bg-[#1B102E] text-white overflow-hidden shadow-2xl">
-        {/* Always-present hidden audio element for reliable remote audio playback */}
+        {/* Always-present dedicated audio element for echo-free remote playback */}
         <audio ref={remoteAudioRef} autoPlay playsInline muted={speakerMuted} />
 
-        {/* Full-screen remote video (muted so dedicated <audio> below is single echo-free output!) */}
-        {isConnected && hasRemoteVideo ? (
+        {/* Full-screen remote video (muted so dedicated <audio> is single output!) */}
+        {(isConnected || isConnecting) && hasRemoteVideo ? (
           <video
             ref={remoteVideoRef}
             autoPlay
@@ -93,27 +104,31 @@ export default function CallOverlay() {
           <img
             src={callState.peer?.photoUrl || '/avatars/female_1.jpg'}
             onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/avatars/female_1.jpg'; }}
-            alt={callState.peer?.name}
+            alt={peerName}
             className="absolute inset-0 h-full w-full object-cover object-top"
           />
         )}
 
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/70 to-transparent" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/75 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/90 via-black/50 to-transparent" />
 
-        {/* Top Bar: Live green timer pill + WebRTC status | Local PiP */}
+        {/* Top Bar: Honest status pill + timer | Local PiP */}
         <div className="relative z-10 flex items-start justify-between p-4 pt-5">
           <div className="space-y-1.5">
-            <div className="inline-flex items-center gap-2 rounded-full bg-black/55 px-3.5 py-1.5 text-sm font-bold tabular-nums backdrop-blur-md">
-              <span className={`h-2.5 w-2.5 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-              <span>{callState.durationFormatted || '00:00:00'}</span>
+            <div className="inline-flex items-center gap-2 rounded-full bg-black/60 px-3.5 py-1.5 text-sm font-bold tabular-nums backdrop-blur-md">
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  isConnected && !isReconnecting
+                    ? 'bg-emerald-400 animate-pulse'
+                    : isConnecting || isReconnecting
+                    ? 'bg-amber-400 animate-ping'
+                    : 'bg-pink-400 animate-pulse'
+                }`}
+              />
+              <span>{isConnected ? callState.durationFormatted || '00:00:00' : isConnecting ? 'Connecting...' : 'Ringing'}</span>
             </div>
-            <div className="block w-fit rounded-full bg-black/45 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-purple-200 backdrop-blur-md">
-              {isConnected
-                ? `${callState.iceStatus || 'live'} • ${networkInfo?.online ? networkInfo.label : 'Offline'}`
-                : isIncomingRinging
-                ? 'Incoming Call'
-                : 'Ringing...'}
+            <div className="block w-fit rounded-full bg-black/50 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-purple-100 backdrop-blur-md">
+              {statusPillText}
             </div>
           </div>
 
@@ -137,55 +152,70 @@ export default function CallOverlay() {
           </div>
         </div>
 
-        {/* Center Status when Ringing */}
+        {/* Center Status when Ringing or Connecting */}
         {!isConnected && (
           <div className="relative z-10 flex flex-col items-center text-center px-6">
             <div className="relative mb-3">
               <span className="absolute -inset-3 rounded-full border-2 border-pink-400/70 ring-pulse" />
-              <div className="rounded-full bg-purple-900/75 border border-white/30 px-4 py-1.5 text-xs font-bold backdrop-blur">
-                {isIncomingRinging
-                  ? `Incoming ${isVideo ? 'Video' : 'Audio'} Call...`
-                  : `Calling ${callState.peer?.name}...`}
+              <div className="rounded-full bg-purple-900/80 border border-white/30 px-4 py-1.5 text-xs font-bold backdrop-blur">
+                {isConnecting
+                  ? `Connecting ${isVideo ? 'Video' : 'Audio'} with ${peerName}...`
+                  : isIncomingRinging
+                  ? `Incoming ${isVideo ? 'Video' : 'Audio'} Call`
+                  : `Calling ${peerName}...`}
               </div>
             </div>
-            <h2 className="text-3xl font-extrabold drop-shadow-lg">{callState.peer?.name}</h2>
-            <p className="text-sm text-purple-100 mt-0.5">{callState.peer?.publicId} • {callState.peer?.city || 'Mumbai'}</p>
+            <h2 className="text-3xl font-extrabold drop-shadow-lg leading-tight">
+              {isIncomingRinging ? `${peerName} is Calling You` : peerName}
+            </h2>
+            <p className="text-sm text-purple-100 mt-1">
+              {callState.peer?.publicId} • {callState.peer?.city || 'Mumbai'}
+            </p>
+            {isConnecting && (
+              <p className="mt-2 rounded-full bg-black/50 px-3 py-1 text-[11px] font-medium text-amber-200">
+                Billing starts only after live connection succeeds
+              </p>
+            )}
           </div>
         )}
 
         {/* Bottom Controls */}
         <div className="relative z-10 px-4 pb-8 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {user?.role === 'male' ? (
-              <div className="flex items-center gap-2">
-                <div className="inline-flex items-center gap-1 rounded-full bg-rose-600/85 px-3 py-1.5 text-xs font-bold text-white backdrop-blur-md tabular-nums">
-                  <IndianRupee className="h-3.5 w-3.5" />
-                  <span>{Number(callState.chargedInr || 0).toFixed(2)}</span>
-                  <span className="text-[10px] opacity-85">@ ₹{callState.ratePerMinute || 30}/m</span>
+          {isConnected && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {user?.role === 'male' ? (
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex items-center gap-1 rounded-full bg-rose-600/85 px-3 py-1.5 text-xs font-bold text-white backdrop-blur-md tabular-nums">
+                    <IndianRupee className="h-3.5 w-3.5" />
+                    <span>{Number(callState.chargedInr || 0).toFixed(2)}</span>
+                    <span className="text-[10px] opacity-85">@ ₹{callState.ratePerMinute || 30}/m</span>
+                  </div>
+                  <div className="inline-flex items-center rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-[#FDE047] backdrop-blur-md tabular-nums">
+                    Wallet: {formatINR(callState.walletBalance ?? user?.wallet_balance ?? 0)}
+                  </div>
                 </div>
-                <div className="inline-flex items-center rounded-full bg-black/60 px-3 py-1.5 text-xs font-bold text-[#FDE047] backdrop-blur-md tabular-nums">
-                  Wallet: {formatINR(callState.walletBalance ?? user?.wallet_balance ?? 0)}
+              ) : (
+                <div className="inline-flex items-center gap-1 rounded-full bg-emerald-600/85 px-3.5 py-1.5 text-xs font-bold text-white backdrop-blur-md">
+                  <IndianRupee className="h-3.5 w-3.5" /> Earned: {formatINR(callState.earnedInr || 0)}
                 </div>
-              </div>
-            ) : (
-              <div className="inline-flex items-center gap-1 rounded-full bg-emerald-600/85 px-3.5 py-1.5 text-xs font-bold text-white backdrop-blur-md">
-                <IndianRupee className="h-3.5 w-3.5" /> Earned: {formatINR(callState.earnedInr || 0)}
-              </div>
-            )}
+              )}
 
-            {isConnected && mediaNotice && (
-              <button
-                onClick={retryCamera}
-                className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-3 py-1 text-[10px] font-bold text-white shadow"
-              >
-                <RefreshCw className="h-3 w-3" /> Enable Cam
-              </button>
-            )}
-          </div>
+              {mediaNotice && (
+                <button
+                  onClick={retryCamera}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-3 py-1 text-[10px] font-bold text-white shadow"
+                >
+                  <RefreshCw className="h-3 w-3" /> Enable Cam
+                </button>
+              )}
+            </div>
+          )}
 
-          {!networkInfo?.online && (
-            <div className="rounded-xl bg-rose-600/90 border border-rose-300/40 px-3 py-1.5 text-[11px] font-bold text-white text-center backdrop-blur">
-              No Wi-Fi / Mobile Data detected — reconnecting...
+          {(!networkInfo?.online || isReconnecting) && (
+            <div className="rounded-xl bg-amber-600/90 border border-amber-300/40 px-3 py-1.5 text-[11px] font-bold text-white text-center backdrop-blur">
+              {!networkInfo?.online
+                ? 'No Wi-Fi / Mobile Data detected — reconnecting...'
+                : 'Weak connection — attempting automatic reconnect...'}
             </div>
           )}
 
@@ -197,24 +227,30 @@ export default function CallOverlay() {
 
           {isIncomingRinging ? (
             <div className="flex flex-col items-center gap-3 pt-1">
-              <p className="text-xs bg-black/55 px-4 py-1.5 rounded-full">
+              <p className="text-xs bg-black/60 px-4 py-1.5 rounded-full">
                 Earn <strong>{formatINR(callState.ratePerMinute || 30)}/min</strong> once connected
               </p>
               <div className="flex items-center gap-12">
-                <button
-                  onClick={rejectCall}
-                  aria-label="Reject Call"
-                  className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 text-white shadow-2xl active:scale-95 transition"
-                >
-                  <PhoneOff className="h-7 w-7" />
-                </button>
-                <button
-                  onClick={acceptCall}
-                  aria-label="Accept Call"
-                  className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-2xl active:scale-95 transition animate-bounce"
-                >
-                  <Phone className="h-7 w-7" />
-                </button>
+                <div className="flex flex-col items-center gap-1.5">
+                  <button
+                    onClick={rejectCall}
+                    aria-label="Reject Call"
+                    className="flex h-16 w-16 items-center justify-center rounded-full bg-red-600 text-white shadow-2xl active:scale-95 transition"
+                  >
+                    <PhoneOff className="h-7 w-7" />
+                  </button>
+                  <span className="text-xs font-bold text-rose-200">Reject Call</span>
+                </div>
+                <div className="flex flex-col items-center gap-1.5">
+                  <button
+                    onClick={acceptCall}
+                    aria-label="Accept Call"
+                    className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500 text-white shadow-2xl active:scale-95 transition animate-bounce"
+                  >
+                    <Phone className="h-7 w-7" />
+                  </button>
+                  <span className="text-xs font-bold text-emerald-200">Accept Call</span>
+                </div>
               </div>
             </div>
           ) : (
@@ -249,7 +285,7 @@ export default function CallOverlay() {
                   <span className="text-[11px] font-semibold">{speakerMuted ? 'Muted' : 'Speaker'}</span>
                 </button>
               </div>
-              <div className="flex justify-center">
+              <div className="flex flex-col items-center gap-1">
                 <button
                   onClick={cancelOrEndCall}
                   aria-label="End Call"
@@ -257,6 +293,9 @@ export default function CallOverlay() {
                 >
                   <PhoneOff className="h-7 w-7" />
                 </button>
+                <span className="text-[11px] font-bold text-rose-100">
+                  {callState.status === 'ringing' ? 'Cancel Call' : 'End Call'}
+                </span>
               </div>
             </div>
           )}

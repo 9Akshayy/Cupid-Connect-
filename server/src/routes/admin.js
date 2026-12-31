@@ -543,7 +543,7 @@ router.get('/reports', async (_req, res) => {
 });
 
 router.put('/reports/:id', async (req, res) => {
-  const allowed = ['open', 'reviewed', 'resolved', 'dismissed'];
+  const allowed = ['open', 'reviewing', 'resolved', 'dismissed'];
   const status = allowed.includes(req.body?.status) ? req.body.status : 'resolved';
   const upd = await query('UPDATE reports SET status = $1 WHERE id = $2 RETURNING id', [status, Number(req.params.id)]);
   if (!upd.rows[0]) return res.status(404).json({ error: 'Report not found' });

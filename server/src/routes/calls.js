@@ -40,6 +40,24 @@ router.post('/preflight', authenticate, requireRole('male'), async (req, res) =>
       return res.json({ allowed: false, reason: 'BLOCKED', message: 'Calling is disabled between these accounts.' });
     }
 
+    // Check if either user is already in an active or ringing call (prevent duplicate calls!)
+    const isUserInCall = req.app.get('isUserInCall');
+    if (isUserInCall?.(req.user.id)) {
+      return res.json({ allowed: false, reason: 'CALLER_BUSY', message: 'You already have an active call session.' });
+    }
+    if (isUserInCall?.(femaleUserId)) {
+      return res.json({ allowed: false, reason: 'HOST_BUSY', message: `${host.full_name} is currently on another call. Please try again shortly.` });
+    }
+
+    // Check host availability BEFORE asking the caller to recharge
+    if (!host.is_online) {
+      return res.json({
+        allowed: false,
+        reason: 'HOST_OFFLINE',
+        message: `${host.full_name} is currently offline. Please try again when she is online.`,
+      });
+    }
+
     // Check male caller wallet balance for at least 1 minute at ₹30/min (or configured call rate)
     const callRate = Number(await getSetting('call_rate_per_minute', '30', query));
     const effectiveRate = Number(host.rate_per_minute || callRate || 30);
@@ -54,14 +72,6 @@ router.post('/preflight', authenticate, requireRole('male'), async (req, res) =>
         ratePerMinute: effectiveRate,
         requiredAmountInr: effectiveRate,
         message: `Calls cost ₹${effectiveRate}/minute. Add money to your Call Wallet (minimum ₹${effectiveRate}) to talk with ${host.full_name}.`,
-      });
-    }
-
-    if (!host.is_online) {
-      return res.json({
-        allowed: false,
-        reason: 'HOST_OFFLINE',
-        message: `${host.full_name} is currently offline. Please try again when she is online.`,
       });
     }
 

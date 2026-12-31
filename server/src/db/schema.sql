@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS call_sessions (
   subscription_id INT REFERENCES subscriptions(id),
   call_type VARCHAR(12) NOT NULL CHECK (call_type IN ('video', 'audio')),
   status VARCHAR(24) NOT NULL DEFAULT 'ringing'
-    CHECK (status IN ('ringing', 'connected', 'completed', 'rejected', 'missed', 'cancelled', 'failed', 'insufficient_hours')),
+    CHECK (status IN ('ringing', 'connecting', 'connected', 'completed', 'rejected', 'missed', 'cancelled', 'failed', 'insufficient_hours', 'insufficient_balance')),
   rate_per_minute_snapshot NUMERIC(10, 2) NOT NULL,
   started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   connected_at TIMESTAMPTZ,
@@ -186,7 +186,7 @@ BEGIN
   ));
   ALTER TABLE call_sessions DROP CONSTRAINT IF EXISTS call_sessions_status_check;
   ALTER TABLE call_sessions ADD CONSTRAINT call_sessions_status_check CHECK (
-    status IN ('ringing', 'connected', 'completed', 'rejected', 'missed', 'cancelled', 'failed', 'insufficient_hours', 'insufficient_balance')
+    status IN ('ringing', 'connecting', 'connected', 'completed', 'rejected', 'missed', 'cancelled', 'failed', 'insufficient_hours', 'insufficient_balance')
   );
 EXCEPTION WHEN OTHERS THEN
   NULL;

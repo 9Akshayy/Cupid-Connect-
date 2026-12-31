@@ -152,7 +152,7 @@ export default function AdminApp() {
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#F4F2FA]">
-      <aside className="lg:w-64 shrink-0 bg-gradient-to-b from-[#1E1646] to-[#2E1065] text-white p-4 flex flex-col justify-between">
+      <aside className="lg:w-64 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto shrink-0 bg-gradient-to-b from-[#1E1646] to-[#2E1065] text-white p-4 flex flex-col justify-between">
         <div>
           <div className="px-2 pb-4 lg:pb-6 flex items-center justify-between">
             <CupidLogo light size={34} showTagline={false} />

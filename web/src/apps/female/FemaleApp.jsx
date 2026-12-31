@@ -24,6 +24,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useCall } from '../../context/CallContext';
 import { apiFetch, formatINR, formatDateTime } from '../../lib/api';
+import { requestNotificationPermissionQuietly, unlockRingAudio } from '../../lib/ringtone';
 import { CupidMark } from '../../components/CupidLogo';
 import FaceLoginModal from '../../components/FaceLoginModal';
 
@@ -140,6 +141,10 @@ export default function FemaleApp() {
   const toggleOnline = async () => {
     if (!dash) return;
     const next = !dash?.profile?.isOnline;
+    if (next) {
+      unlockRingAudio();
+      requestNotificationPermissionQuietly();
+    }
     try {
       const res = await apiFetch('/api/female/availability', { method: 'PUT', body: { isOnline: next } });
       notify(res.message, next ? 'success' : 'info');

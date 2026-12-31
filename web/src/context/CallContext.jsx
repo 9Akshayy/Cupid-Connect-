@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useState, useRef, useEffect, useCallback } from 'react';
 import { apiFetch, getToken, getWsBaseUrl } from '../lib/api';
+import {
+  unlockRingAudio,
+  startIncomingRing,
+  startOutgoingRingback,
+  stopRinging,
+} from '../lib/ringtone';
 import { useAuth } from './AuthContext';
 
 const CallContext = createContext(null);
@@ -11,8 +17,13 @@ export function CallProvider({ children }) {
   const pcPromiseRef = useRef(null);
   const pendingCandidatesRef = useRef([]);
   const callTypeRef = useRef('video');
+  const callStateRef = useRef(null);
   const localStreamRef = useRef(null);
   const remoteStreamRef = useRef(null);
+  const initiatingRef = useRef(false);
+  const isCallerRef = useRef(false);
+  const mediaConnectedSentRef = useRef(false);
+  const iceFailTimerRef = useRef(null);
 
   const [wsConnected, setWsConnected] = useState(false);
   const [callState, setCallState] = useState(null);
@@ -26,7 +37,10 @@ export function CallProvider({ children }) {
   const [mediaNotice, setMediaNotice] = useState('');
   const [subscriptionPrompt, setSubscriptionPrompt] = useState(null);
   const [presenceMap, setPresenceMap] = useState({});
-  const isCallerRef = useRef(false);
+
+  useEffect(() => {
+    callStateRef.current = callState;
+  }, [callState]);
 
   const readNetworkInfo = () => {
     const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
@@ -66,8 +80,19 @@ export function CallProvider({ children }) {
     return false;
   }, []);
 
+  const clearIceFailTimer = () => {
+    if (iceFailTimerRef.current) {
+      clearTimeout(iceFailTimerRef.current);
+      iceFailTimerRef.current = null;
+    }
+  };
+
   const cleanupMedia = useCallback(() => {
+    stopRinging();
+    clearIceFailTimer();
+    initiatingRef.current = false;
     isCallerRef.current = false;
+    mediaConnectedSentRef.current = false;
     pcPromiseRef.current = null;
     pendingCandidatesRef.current = [];
     if (pcRef.current) {
@@ -93,7 +118,9 @@ export function CallProvider({ children }) {
 
   const acquireLocalMedia = useCallback(async (callType, requestedFacing = 'user') => {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setMediaNotice('Camera/mic requires HTTPS or localhost in Android Chrome.');
+      const msg = 'Camera/mic requires HTTPS or localhost. Allow access and retry.';
+      setMediaNotice(msg);
+      notify(msg, 'error');
       return null;
     }
     try {
@@ -110,25 +137,27 @@ export function CallProvider({ children }) {
       setMediaNotice('');
       return stream;
     } catch (err) {
-      // Fallback: if video camera fails/blocked, still try audio-only so call connects!
       if (callType === 'video') {
         try {
           const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
           localStreamRef.current = audioOnly;
           setLocalStream(audioOnly);
           setCameraOff(true);
-          setMediaNotice('Camera unavailable — connected with microphone audio.');
+          const msg = 'Camera unavailable or denied — connected with microphone audio.';
+          setMediaNotice(msg);
+          notify(msg, 'info');
           return audioOnly;
         } catch {}
       }
-      setMediaNotice(
+      const msg =
         err?.name === 'NotAllowedError'
-          ? 'Please allow camera & microphone permissions to share live video.'
-          : 'No camera/mic found — connected in signaling mode.'
-      );
+          ? 'Camera & microphone permission denied. Tap Enable Cam to retry.'
+          : 'No camera/mic detected — receiving peer stream only.';
+      setMediaNotice(msg);
+      notify(msg, 'error');
       return null;
     }
-  }, []);
+  }, [notify]);
 
   const flushIceCandidates = useCallback(async (pc) => {
     if (!pc.remoteDescription) return;
@@ -140,7 +169,19 @@ export function CallProvider({ children }) {
     }
   }, []);
 
-  // Single idempotent PeerConnection creator (fixes offer/answer race condition!)
+  const triggerIceRestart = useCallback(
+    async (pc, callUuid) => {
+      if (!pc || !isCallerRef.current || wsRef.current?.readyState !== WebSocket.OPEN) return;
+      try {
+        const restartOffer = await pc.createOffer({ iceRestart: true });
+        await pc.setLocalDescription(restartOffer);
+        sendWs({ type: 'webrtc:offer', callUuid, sdp: restartOffer });
+      } catch {}
+    },
+    [sendWs]
+  );
+
+  // Single idempotent PeerConnection creator
   const ensurePeerConnection = useCallback(
     async (callUuid, callType) => {
       if (pcRef.current) return pcRef.current;
@@ -190,15 +231,41 @@ export function CallProvider({ children }) {
         };
 
         const updateConnState = async () => {
-          const st = pc.connectionState || pc.iceConnectionState || 'connecting';
-          setCallState((prev) => (prev ? { ...prev, iceStatus: st } : prev));
-          // Auto ICE restart if mobile network switched Wi-Fi <-> 4G/5G and connection dropped
-          if (pc.iceConnectionState === 'failed' && isCallerRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
-            try {
-              const restartOffer = await pc.createOffer({ iceRestart: true });
-              await pc.setLocalDescription(restartOffer);
-              sendWs({ type: 'webrtc:offer', callUuid, sdp: restartOffer });
-            } catch {}
+          const connSt = pc.connectionState;
+          const iceSt = pc.iceConnectionState;
+          const combined = connSt === 'connected' || iceSt === 'connected' || iceSt === 'completed'
+            ? 'connected'
+            : connSt === 'failed' || iceSt === 'failed'
+            ? 'failed'
+            : iceSt === 'disconnected' || connSt === 'disconnected'
+            ? 'reconnecting'
+            : 'connecting';
+
+          setCallState((prev) => (prev ? { ...prev, iceStatus: combined } : prev));
+
+          // Confirm genuine media link to server ONLY when WebRTC actually connects!
+          if (combined === 'connected') {
+            clearIceFailTimer();
+            if (!mediaConnectedSentRef.current) {
+              mediaConnectedSentRef.current = true;
+              sendWs({ type: 'webrtc:connected', callUuid });
+            }
+            return;
+          }
+
+          // Auto ICE restart if mobile network drops or switches Wi-Fi <-> 4G/5G
+          if (combined === 'reconnecting' || combined === 'failed') {
+            if (combined === 'failed') {
+              triggerIceRestart(pc, callUuid);
+            }
+            if (!iceFailTimerRef.current) {
+              iceFailTimerRef.current = setTimeout(() => {
+                const latest = pcRef.current;
+                if (latest && (latest.iceConnectionState === 'failed' || latest.connectionState === 'failed')) {
+                  sendWs({ type: 'webrtc:failed', callUuid });
+                }
+              }, 8000);
+            }
           }
         };
         pc.onconnectionstatechange = updateConnState;
@@ -208,7 +275,6 @@ export function CallProvider({ children }) {
         if (stream) {
           stream.getTracks().forEach((track) => pc.addTrack(track, stream));
         } else {
-          // Ensure SDP includes recvonly transceivers so peer still sends video/audio!
           try {
             pc.addTransceiver('audio', { direction: 'recvonly' });
             if (resolvedType === 'video') {
@@ -225,12 +291,13 @@ export function CallProvider({ children }) {
 
       return pcPromiseRef.current;
     },
-    [acquireLocalMedia, facingMode, sendWs]
+    [acquireLocalMedia, facingMode, sendWs, triggerIceRestart]
   );
 
   // Authenticated WebSocket lifecycle
   useEffect(() => {
     if (!user || !getToken()) {
+      stopRinging();
       wsRef.current?.close();
       wsRef.current = null;
       setWsConnected(false);
@@ -249,6 +316,12 @@ export function CallProvider({ children }) {
 
       ws.onopen = () => {
         setWsConnected(true);
+        // If reconnected mid-call (Wi-Fi <-> 4G handoff), retry ICE automatically!
+        const active = callStateRef.current;
+        const pc = pcRef.current;
+        if (active && pc && (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed')) {
+          triggerIceRestart(pc, active.callUuid);
+        }
         clearInterval(pingTimer);
         pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -281,6 +354,8 @@ export function CallProvider({ children }) {
         }
 
         if (msg.type === 'call:subscription_required') {
+          initiatingRef.current = false;
+          stopRinging();
           setSubscriptionPrompt({
             reason: msg.reason,
             message: msg.message,
@@ -292,6 +367,8 @@ export function CallProvider({ children }) {
         }
 
         if (msg.type === 'call:error') {
+          initiatingRef.current = false;
+          stopRinging();
           notify(msg.error || 'Call could not be connected', 'error');
           return;
         }
@@ -302,7 +379,9 @@ export function CallProvider({ children }) {
         }
 
         if (msg.type === 'call:ringing') {
+          initiatingRef.current = false;
           callTypeRef.current = msg.callType;
+          startOutgoingRingback();
           setCallState({
             callUuid: msg.callUuid,
             direction: 'outgoing',
@@ -323,6 +402,7 @@ export function CallProvider({ children }) {
 
         if (msg.type === 'call:incoming') {
           callTypeRef.current = msg.callType;
+          startIncomingRing(msg.peer?.name || 'Someone', msg.callType);
           setCallState({
             callUuid: msg.callUuid,
             direction: 'incoming',
@@ -338,17 +418,20 @@ export function CallProvider({ children }) {
           return;
         }
 
+        // Accepted by receiver -> stop ringing & begin HONEST 'connecting' WebRTC handshake
         if (msg.type === 'call:accepted') {
+          stopRinging();
           callTypeRef.current = msg.callType;
+          mediaConnectedSentRef.current = false;
           setCallState((prev) =>
             prev
               ? {
                   ...prev,
-                  status: 'connected',
+                  status: 'connecting',
                   iceStatus: 'connecting',
                   ratePerMinute: msg.ratePerMinute ?? prev.ratePerMinute ?? 30,
                   walletBalance: msg.walletBalance ?? prev.walletBalance,
-                  chargedInr: msg.chargedInr ?? 0,
+                  chargedInr: 0,
                   remainingSeconds: msg.remainingSeconds ?? prev.remainingSeconds,
                   remainingFormatted: msg.remainingFormatted ?? prev.remainingFormatted,
                 }
@@ -366,8 +449,26 @@ export function CallProvider({ children }) {
               sendWs({ type: 'webrtc:offer', callUuid: msg.callUuid, sdp: offer });
             } catch (err) {
               console.error('[WebRTC] Create offer error:', err);
+              sendWs({ type: 'webrtc:failed', callUuid: msg.callUuid });
             }
           }
+          return;
+        }
+
+        // Server confirmed REAL WebRTC media connection established — NOW show Connected & start timer!
+        if (msg.type === 'call:media_connected') {
+          stopRinging();
+          setCallState((prev) =>
+            prev && prev.callUuid === msg.callUuid
+              ? {
+                  ...prev,
+                  status: 'connected',
+                  iceStatus: 'connected',
+                  ratePerMinute: msg.ratePerMinute ?? prev.ratePerMinute,
+                  walletBalance: msg.walletBalance ?? prev.walletBalance,
+                }
+              : prev
+          );
           return;
         }
 
@@ -461,6 +562,8 @@ export function CallProvider({ children }) {
               walletBalance: 0,
               pendingCall: null,
             });
+          } else if (msg.status === 'failed') {
+            notify('Call connection failed — ₹0 charged. Please check internet and retry.', 'error');
           } else if (msg.status === 'rejected') {
             notify('Call declined — ₹0 charged.', 'info');
           } else if (msg.status === 'missed') {
@@ -488,15 +591,20 @@ export function CallProvider({ children }) {
       cleanupMedia();
       wsRef.current?.close();
     };
-  }, [user?.id, user?.role, cleanupMedia, ensurePeerConnection, flushIceCandidates, notify, refreshMe, sendWs, updateWalletBalance]);
+  }, [user?.id, user?.role, cleanupMedia, ensurePeerConnection, flushIceCandidates, notify, refreshMe, sendWs, updateWalletBalance, triggerIceRestart]);
 
   const startCall = useCallback(
     async (host, callType = 'video') => {
-      // Live video & audio calls require active Wi-Fi or Mobile Data
+      unlockRingAudio();
+      if (callStateRef.current || initiatingRef.current) {
+        notify('A call is already in progress.', 'info');
+        return;
+      }
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         notify('No internet connection. Turn on Wi-Fi or Mobile Data to start a live call.', 'error');
         return;
       }
+      initiatingRef.current = true;
       const rate = Number(host.ratePerMinute || 30);
       try {
         const check = await apiFetch('/api/calls/preflight', {
@@ -504,6 +612,7 @@ export function CallProvider({ children }) {
           body: { femaleUserId: host.id, callType },
         });
         if (!check.allowed) {
+          initiatingRef.current = false;
           if (
             check.reason === 'INSUFFICIENT_BALANCE' ||
             check.reason === 'SUBSCRIPTION_REQUIRED' ||
@@ -523,8 +632,12 @@ export function CallProvider({ children }) {
           return;
         }
         const sent = sendWs({ type: 'call:initiate', femaleUserId: host.id, callType });
-        if (!sent) notify('Connecting to live call server... please try again in a moment.', 'error');
+        if (!sent) {
+          initiatingRef.current = false;
+          notify('Connecting to live call server... please try again in a moment.', 'error');
+        }
       } catch (err) {
+        initiatingRef.current = false;
         notify(err.message || 'Call check failed', 'error');
       }
     },
@@ -533,6 +646,8 @@ export function CallProvider({ children }) {
 
   const acceptCall = () => {
     if (!callState) return;
+    unlockRingAudio();
+    stopRinging();
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       notify('No internet connection. Turn on Wi-Fi or Mobile Data to accept this call.', 'error');
       return;
@@ -542,11 +657,13 @@ export function CallProvider({ children }) {
 
   const rejectCall = () => {
     if (!callState) return;
+    stopRinging();
     sendWs({ type: 'call:reject', callUuid: callState.callUuid });
   };
 
   const cancelOrEndCall = () => {
     if (!callState) return;
+    stopRinging();
     if (callState.status === 'ringing' && callState.direction === 'outgoing') {
       sendWs({ type: 'call:cancel', callUuid: callState.callUuid });
     } else {
@@ -587,8 +704,6 @@ export function CallProvider({ children }) {
     const oldVideoTracks = [...localStreamRef.current.getVideoTracks()];
     if (oldVideoTracks.length === 0) return;
 
-    // Android phones often allow only ONE active camera session at a time:
-    // stop old track before opening the opposite camera, then replaceTrack cleanly.
     try {
       oldVideoTracks.forEach((t) => t.stop());
       let newStream;
@@ -606,7 +721,6 @@ export function CallProvider({ children }) {
       setCameraOff(false);
       setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
     } catch {
-      // Restore previous camera gracefully if only one camera exists
       try {
         const restore = await navigator.mediaDevices.getUserMedia({ video: { facingMode } });
         const rTrack = restore.getVideoTracks()[0];

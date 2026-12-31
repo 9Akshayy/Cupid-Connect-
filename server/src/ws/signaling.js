@@ -20,6 +20,8 @@ export function attachSignalingServer(httpServer, app) {
   const activeCalls = new Map();
   // userId -> callUuid
   const userActiveCall = new Map();
+  // Synchronous initiation lock to prevent duplicate rapid double-tap calls
+  const initiatingUsers = new Set();
   // userId -> pending disconnect grace timer (for Wi-Fi <-> Mobile Data switches)
   const disconnectTimers = new Map();
 
@@ -83,6 +85,7 @@ export function attachSignalingServer(httpServer, app) {
   }
 
   app.set('broadcastPresence', broadcastPresence);
+  app.set('isUserInCall', (userId) => userActiveCall.has(Number(userId)) || initiatingUsers.has(Number(userId)));
   app.set('getLiveCallCount', () => {
     let n = 0;
     for (const c of activeCalls.values()) {
@@ -97,6 +100,7 @@ export function attachSignalingServer(httpServer, app) {
     call.finalized = true;
 
     if (call.ringTimer) clearTimeout(call.ringTimer);
+    if (call.connectTimer) clearTimeout(call.connectTimer);
     if (call.tickTimer) clearInterval(call.tickTimer);
 
     activeCalls.delete(callUuid);
@@ -354,157 +358,165 @@ export function attachSignalingServer(httpServer, app) {
           const femaleUserId = Number(msg.femaleUserId);
           const callType = msg.callType === 'audio' ? 'audio' : 'video';
 
-          if (userActiveCall.has(user.id)) {
+          if (initiatingUsers.has(user.id) || userActiveCall.has(user.id)) {
             sendToUser(user.id, { type: 'call:error', error: 'You are already in a call.' });
             return;
           }
-          if (userActiveCall.has(femaleUserId)) {
+          if (initiatingUsers.has(femaleUserId) || userActiveCall.has(femaleUserId)) {
             sendToUser(user.id, { type: 'call:error', error: 'This host is currently busy on another call.' });
             return;
           }
 
-          // Check block list
-          const blocked = await query(
-            `SELECT 1 FROM blocks WHERE (blocker_id = $1 AND blocked_user_id = $2) OR (blocker_id = $2 AND blocked_user_id = $1)`,
-            [user.id, femaleUserId]
-          );
-          if (blocked.rows.length > 0) {
-            sendToUser(user.id, { type: 'call:error', error: 'Calling is blocked between these accounts.' });
-            return;
-          }
+          initiatingUsers.add(user.id);
+          initiatingUsers.add(femaleUserId);
+          try {
+            // Check block list
+            const blocked = await query(
+              `SELECT 1 FROM blocks WHERE (blocker_id = $1 AND blocked_user_id = $2) OR (blocker_id = $2 AND blocked_user_id = $1)`,
+              [user.id, femaleUserId]
+            );
+            if (blocked.rows.length > 0) {
+              sendToUser(user.id, { type: 'call:error', error: 'Calling is blocked between these accounts.' });
+              return;
+            }
 
-          // Verify host status & rate
-          const hostRes = await query(
-            `SELECT u.id, u.public_id, u.full_name, u.photo_url, u.city, u.status,
-                    fp.is_online, fp.approval_status, fp.id_verified, fp.rate_per_minute
-             FROM users u
-             JOIN female_profiles fp ON fp.user_id = u.id
-             WHERE u.id = $1`,
-            [femaleUserId]
-          );
-          const host = hostRes.rows[0];
-          if (!host || host.status !== 'active' || host.approval_status !== 'approved' || !host.id_verified) {
-            sendToUser(user.id, { type: 'call:error', error: 'Host is not available.' });
-            return;
-          }
+            // Verify host status & rate
+            const hostRes = await query(
+              `SELECT u.id, u.public_id, u.full_name, u.photo_url, u.city, u.status,
+                      fp.is_online, fp.approval_status, fp.id_verified, fp.rate_per_minute
+               FROM users u
+               JOIN female_profiles fp ON fp.user_id = u.id
+               WHERE u.id = $1`,
+              [femaleUserId]
+            );
+            const host = hostRes.rows[0];
+            if (!host || host.status !== 'active' || host.approval_status !== 'approved' || !host.id_verified) {
+              sendToUser(user.id, { type: 'call:error', error: 'Host is not available.' });
+              return;
+            }
 
-          const defaultRate = Number(await getSetting('call_rate_per_minute', '30', query));
-          const ratePerMinute = Number(host.rate_per_minute || defaultRate || 30);
+            if (!host.is_online) {
+              sendToUser(user.id, { type: 'call:error', error: `${host.full_name} is currently offline.` });
+              return;
+            }
 
-          // Verify male caller wallet has at least 1 minute (₹30)
-          const balRes = await query('SELECT wallet_balance FROM users WHERE id = $1', [user.id]);
-          const walletBalance = Number(balRes.rows[0]?.wallet_balance || 0);
-          if (walletBalance < ratePerMinute) {
-            sendToUser(user.id, {
-              type: 'call:subscription_required',
-              reason: 'INSUFFICIENT_BALANCE',
+            const defaultRate = Number(await getSetting('call_rate_per_minute', '30', query));
+            const ratePerMinute = Number(host.rate_per_minute || defaultRate || 30);
+
+            // Verify male caller wallet has at least 1 minute (₹30)
+            const balRes = await query('SELECT wallet_balance FROM users WHERE id = $1', [user.id]);
+            const walletBalance = Number(balRes.rows[0]?.wallet_balance || 0);
+            if (walletBalance < ratePerMinute) {
+              sendToUser(user.id, {
+                type: 'call:subscription_required',
+                reason: 'INSUFFICIENT_BALANCE',
+                ratePerMinute,
+                walletBalance,
+                message: `Calls cost ₹${ratePerMinute}/minute. Recharge your wallet (min ₹${ratePerMinute}) to join this call.`,
+              });
+              return;
+            }
+
+            const maxCallMins = Number(await getSetting('max_single_call_minutes', '60', query));
+            const callUuid = crypto.randomUUID();
+            const remainingSeconds = Math.floor((walletBalance / ratePerMinute) * 60);
+
+            const ins = await query(
+              `INSERT INTO call_sessions
+               (call_uuid, male_user_id, female_user_id, subscription_id, call_type, status, rate_per_minute_snapshot)
+               VALUES ($1, $2, $3, NULL, $4, 'ringing', $5)
+               RETURNING id`,
+              [callUuid, user.id, femaleUserId, callType, ratePerMinute]
+            );
+
+            const call = {
+              dbId: ins.rows[0].id,
+              callUuid,
+              maleUserId: user.id,
+              femaleUserId,
+              maleWs: ws,
+              femaleWs: null,
+              callType,
+              status: 'ringing',
+              ratePerMinute,
+              startingWalletBalance: walletBalance,
+              remainingSeconds,
+              maxSingleCallSeconds: maxCallMins * 60,
+              connectedSeconds: 0,
+              flushedChargedInr: 0,
+              checkpointing: false,
+              finalized: false,
+              ringTimer: null,
+              connectTimer: null,
+              tickTimer: null,
+            };
+
+            activeCalls.set(callUuid, call);
+            userActiveCall.set(user.id, callUuid);
+            userActiveCall.set(femaleUserId, callUuid);
+
+            // Auto-miss after 45 seconds (0 seconds billed, ₹0 earned)
+            call.ringTimer = setTimeout(() => {
+              if (!call.finalized && call.status === 'ringing') {
+                finalizeCall(callUuid, 'missed', 'no_answer');
+              }
+            }, 45000);
+
+            sendToSocket(ws, {
+              type: 'call:ringing',
+              callUuid,
+              callType,
               ratePerMinute,
               walletBalance,
-              message: `Calls cost ₹${ratePerMinute}/minute. Recharge your wallet (min ₹${ratePerMinute}) to join this call.`,
+              chargedInr: 0,
+              remainingSeconds: call.remainingSeconds,
+              remainingFormatted: formatSeconds(call.remainingSeconds),
+              peer: {
+                id: host.id,
+                publicId: host.public_id,
+                name: host.full_name,
+                photoUrl: host.photo_url,
+                city: host.city,
+              },
             });
-            return;
-          }
 
-          if (!host.is_online) {
-            sendToUser(user.id, { type: 'call:error', error: `${host.full_name} is currently offline.` });
-            return;
-          }
-
-          const maxCallMins = Number(await getSetting('max_single_call_minutes', '60', query));
-          const callUuid = crypto.randomUUID();
-          const remainingSeconds = Math.floor((walletBalance / ratePerMinute) * 60);
-
-          const ins = await query(
-            `INSERT INTO call_sessions
-             (call_uuid, male_user_id, female_user_id, subscription_id, call_type, status, rate_per_minute_snapshot)
-             VALUES ($1, $2, $3, NULL, $4, 'ringing', $5)
-             RETURNING id`,
-            [callUuid, user.id, femaleUserId, callType, ratePerMinute]
-          );
-
-          const call = {
-            dbId: ins.rows[0].id,
-            callUuid,
-            maleUserId: user.id,
-            femaleUserId,
-            maleWs: ws,
-            femaleWs: null,
-            callType,
-            status: 'ringing',
-            ratePerMinute,
-            startingWalletBalance: walletBalance,
-            remainingSeconds,
-            maxSingleCallSeconds: maxCallMins * 60,
-            connectedSeconds: 0,
-            flushedChargedInr: 0,
-            checkpointing: false,
-            finalized: false,
-            ringTimer: null,
-            tickTimer: null,
-          };
-
-          activeCalls.set(callUuid, call);
-          userActiveCall.set(user.id, callUuid);
-          userActiveCall.set(femaleUserId, callUuid);
-
-          // Auto-miss after 45 seconds (0 seconds billed, ₹0 earned)
-          call.ringTimer = setTimeout(() => {
-            if (!call.finalized && call.status === 'ringing') {
-              finalizeCall(callUuid, 'missed', 'no_answer');
-            }
-          }, 45000);
-
-          sendToSocket(ws, {
-            type: 'call:ringing',
-            callUuid,
-            callType,
-            ratePerMinute,
-            walletBalance,
-            chargedInr: 0,
-            remainingSeconds: call.remainingSeconds,
-            remainingFormatted: formatSeconds(call.remainingSeconds),
-            peer: {
-              id: host.id,
-              publicId: host.public_id,
-              name: host.full_name,
-              photoUrl: host.photo_url,
-              city: host.city,
-            },
-          });
-
-          const hostSocketOnline = sendToUser(femaleUserId, {
-            type: 'call:incoming',
-            callUuid,
-            callType,
-            ratePerMinute,
-            peer: {
-              id: user.id,
-              publicId: user.public_id,
-              name: user.full_name,
-              photoUrl: user.photo_url,
-              city: user.city,
-            },
-          });
-
-          if (!hostSocketOnline) {
-            // Keep ringing for 45s in case host opens tab, or notify caller gently
-            sendToUser(user.id, {
-              type: 'call:status_note',
+            const hostSocketOnline = sendToUser(femaleUserId, {
+              type: 'call:incoming',
               callUuid,
-              note: `Ringing ${host.full_name}... waiting for her app to respond.`,
+              callType,
+              ratePerMinute,
+              peer: {
+                id: user.id,
+                publicId: user.public_id,
+                name: user.full_name,
+                photoUrl: user.photo_url,
+                city: user.city,
+              },
             });
+
+            if (!hostSocketOnline) {
+              sendToUser(user.id, {
+                type: 'call:status_note',
+                callUuid,
+                note: `Ringing ${host.full_name}... waiting for her app to open.`,
+              });
+            }
+          } finally {
+            initiatingUsers.delete(user.id);
+            initiatingUsers.delete(femaleUserId);
           }
           return;
         }
 
-        // 2. Female accepts call -> start server-authoritative billing timer
+        // 2. Female accepts call -> enter 'connecting' state until real WebRTC media connects!
         if (msg.type === 'call:accept') {
           const call = activeCalls.get(msg.callUuid);
           if (!call || call.femaleUserId !== user.id || call.status !== 'ringing') return;
 
           if (call.ringTimer) clearTimeout(call.ringTimer);
+          call.status = 'connecting';
           call.femaleWs = ws;
-          await query(`UPDATE call_sessions SET status = 'connected', connected_at = NOW() WHERE id = $1`, [call.dbId]);
+          await query(`UPDATE call_sessions SET status = 'connecting' WHERE id = $1`, [call.dbId]);
 
           // Dismiss incoming ring overlay on any other open tabs/devices of this host
           const hostSockets = socketsByUser.get(user.id);
@@ -516,10 +528,18 @@ export function attachSignalingServer(httpServer, app) {
             }
           }
 
+          // If real WebRTC ICE/DTLS fails to connect within 25s, abort honestly with ₹0 charged
+          call.connectTimer = setTimeout(() => {
+            if (!call.finalized && call.status === 'connecting') {
+              finalizeCall(call.callUuid, 'failed', 'webrtc_connect_timeout');
+            }
+          }, 25000);
+
           sendToCallSide(call, 'male', {
             type: 'call:accepted',
             callUuid: call.callUuid,
             callType: call.callType,
+            status: 'connecting',
             role: 'caller',
             ratePerMinute: call.ratePerMinute,
             walletBalance: call.startingWalletBalance,
@@ -531,11 +551,47 @@ export function attachSignalingServer(httpServer, app) {
             type: 'call:accepted',
             callUuid: call.callUuid,
             callType: call.callType,
+            status: 'connecting',
             role: 'callee',
+            ratePerMinute: call.ratePerMinute,
+          });
+          return;
+        }
+
+        // 2b. Confirm genuine WebRTC media connection established (starts billing timer ONLY NOW!)
+        if (msg.type === 'webrtc:connected') {
+          const call = activeCalls.get(msg.callUuid);
+          if (!call || call.finalized) return;
+          if (call.maleUserId !== user.id && call.femaleUserId !== user.id) return;
+          if (call.status !== 'connecting') return;
+
+          if (call.connectTimer) clearTimeout(call.connectTimer);
+          await query(`UPDATE call_sessions SET status = 'connected', connected_at = NOW() WHERE id = $1`, [call.dbId]);
+
+          sendToCallSide(call, 'male', {
+            type: 'call:media_connected',
+            callUuid: call.callUuid,
+            ratePerMinute: call.ratePerMinute,
+            walletBalance: call.startingWalletBalance,
+            remainingSeconds: call.remainingSeconds,
+            remainingFormatted: formatSeconds(call.remainingSeconds),
+          });
+          sendToCallSide(call, 'female', {
+            type: 'call:media_connected',
+            callUuid: call.callUuid,
             ratePerMinute: call.ratePerMinute,
           });
 
           startBillingTicker(call);
+          return;
+        }
+
+        // 2c. Honest WebRTC failure handler
+        if (msg.type === 'webrtc:failed') {
+          const call = activeCalls.get(msg.callUuid);
+          if (!call || call.finalized) return;
+          if (call.maleUserId !== user.id && call.femaleUserId !== user.id) return;
+          await finalizeCall(call.callUuid, call.status === 'connected' ? 'completed' : 'failed', 'webrtc_connection_failed');
           return;
         }
 
