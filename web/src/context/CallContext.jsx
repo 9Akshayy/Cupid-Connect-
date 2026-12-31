@@ -22,14 +22,16 @@ export function CallProvider({ children }) {
   const remoteStreamRef = useRef(null);
   const initiatingRef = useRef(false);
   const isCallerRef = useRef(false);
+  const callSessionTokenRef = useRef('');
   const mediaConnectedSentRef = useRef(false);
   const iceFailTimerRef = useRef(null);
   const statsTimerRef = useRef(null);
+  const prevPacketsRef = useRef({ rx: 0, lost: 0 });
 
   const [wsConnected, setWsConnected] = useState(false);
   const [callState, setCallState] = useState(null);
   const [lastCallEndedAt, setLastCallEndedAt] = useState(0);
-  const [qualityInfo, setQualityInfo] = useState({ label: '', rttMs: null });
+  const [qualityInfo, setQualityInfo] = useState({ label: '', tier: 'good', rttMs: null, lossPct: 0, jitterMs: 0 });
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [micMuted, setMicMuted] = useState(false);
@@ -61,12 +63,22 @@ export function CallProvider({ children }) {
   };
   const [networkInfo, setNetworkInfo] = useState(() => readNetworkInfo());
 
-  const applyAdaptiveBitrate = useCallback(async (pc) => {
+  const applyAdaptiveBitrate = useCallback(async (pc, overrideTier = null) => {
     if (!pc || typeof pc.getSenders !== 'function') return;
     const conn = typeof navigator !== 'undefined' ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
     const eff = conn?.effectiveType || '4g';
-    const maxBitrate = eff === 'slow-2g' || eff === '2g' ? 180_000 : eff === '3g' ? 480_000 : 1_500_000;
-    const maxFramerate = eff === 'slow-2g' || eff === '2g' ? 15 : eff === '3g' ? 24 : 30;
+    const maxBitrate =
+      overrideTier === 'weak' || eff === 'slow-2g' || eff === '2g'
+        ? 180_000
+        : overrideTier === 'fair' || eff === '3g'
+        ? 480_000
+        : 1_500_000;
+    const maxFramerate =
+      overrideTier === 'weak' || eff === 'slow-2g' || eff === '2g'
+        ? 15
+        : overrideTier === 'fair' || eff === '3g'
+        ? 24
+        : 30;
     for (const sender of pc.getSenders()) {
       if (sender.track?.kind !== 'video' || !sender.getParameters || !sender.setParameters) continue;
       try {
@@ -121,7 +133,9 @@ export function CallProvider({ children }) {
     stopRinging();
     clearIceFailTimer();
     clearStatsTimer();
-    setQualityInfo({ label: '', rttMs: null });
+    prevPacketsRef.current = { rx: 0, lost: 0 };
+    callSessionTokenRef.current = '';
+    setQualityInfo({ label: '', tier: 'good', rttMs: null, lossPct: 0, jitterMs: 0 });
     initiatingRef.current = false;
     isCallerRef.current = false;
     mediaConnectedSentRef.current = false;
@@ -207,7 +221,7 @@ export function CallProvider({ children }) {
       try {
         const restartOffer = await pc.createOffer({ iceRestart: true });
         await pc.setLocalDescription(restartOffer);
-        sendWs({ type: 'webrtc:offer', callUuid, sdp: restartOffer });
+        sendWs({ type: 'webrtc:offer', callUuid, callSessionToken: callSessionTokenRef.current, sdp: restartOffer });
       } catch {}
     },
     [sendWs]
@@ -258,7 +272,7 @@ export function CallProvider({ children }) {
 
         pc.onicecandidate = (event) => {
           if (event.candidate) {
-            sendWs({ type: 'webrtc:ice-candidate', callUuid, candidate: event.candidate });
+            sendWs({ type: 'webrtc:ice-candidate', callUuid, callSessionToken: callSessionTokenRef.current, candidate: event.candidate });
           }
         };
 
@@ -286,16 +300,32 @@ export function CallProvider({ children }) {
                   const st = await pcRef.current.getStats();
                   let rttMs = null;
                   let height = 0;
+                  let rxTotal = 0;
+                  let lostTotal = 0;
+                  let jitterMs = 0;
                   st.forEach((s) => {
                     if (s.type === 'candidate-pair' && s.state === 'succeeded' && s.currentRoundTripTime !== undefined) {
                       rttMs = Math.round(s.currentRoundTripTime * 1000);
                     }
-                    if (s.type === 'inbound-rtp' && s.kind === 'video' && s.frameHeight) {
-                      height = s.frameHeight;
+                    if (s.type === 'inbound-rtp') {
+                      if (s.kind === 'video' && s.frameHeight) height = s.frameHeight;
+                      rxTotal += Number(s.packetsReceived || 0);
+                      lostTotal += Number(s.packetsLost || 0);
+                      if (s.jitter) jitterMs = Math.max(jitterMs, Math.round(s.jitter * 1000));
                     }
                   });
+                  const dRx = Math.max(0, rxTotal - prevPacketsRef.current.rx);
+                  const dLost = Math.max(0, lostTotal - prevPacketsRef.current.lost);
+                  prevPacketsRef.current = { rx: rxTotal, lost: lostTotal };
+                  const lossPct = dRx + dLost > 0 ? Math.round((dLost / (dRx + dLost)) * 100) : 0;
+                  const tier = lossPct > 6 || (rttMs !== null && rttMs > 320) ? 'weak' : lossPct > 2 || (rttMs !== null && rttMs > 160) ? 'fair' : 'good';
+                  if (tier !== 'good') {
+                    applyAdaptiveBitrate(pcRef.current, tier);
+                  } else {
+                    applyAdaptiveBitrate(pcRef.current, 'good');
+                  }
                   const label = callTypeRef.current === 'audio' ? 'Audio' : height >= 720 ? 'HD' : height > 0 ? 'SD' : 'Live';
-                  setQualityInfo({ label, rttMs });
+                  setQualityInfo({ label, tier, rttMs, lossPct, jitterMs });
                 } catch {}
               }, 4000);
             }
@@ -434,6 +464,7 @@ export function CallProvider({ children }) {
         if (msg.type === 'call:ringing') {
           initiatingRef.current = false;
           callTypeRef.current = msg.callType;
+          callSessionTokenRef.current = msg.callSessionToken || '';
           startOutgoingRingback();
           setCallState({
             callUuid: msg.callUuid,
@@ -455,6 +486,7 @@ export function CallProvider({ children }) {
 
         if (msg.type === 'call:incoming') {
           callTypeRef.current = msg.callType;
+          callSessionTokenRef.current = msg.callSessionToken || '';
           startIncomingRing(msg.peer?.name || 'Someone', msg.callType);
           setCallState({
             callUuid: msg.callUuid,
@@ -499,7 +531,7 @@ export function CallProvider({ children }) {
                 offerToReceiveVideo: msg.callType === 'video',
               });
               await pc.setLocalDescription(offer);
-              sendWs({ type: 'webrtc:offer', callUuid: msg.callUuid, sdp: offer });
+              sendWs({ type: 'webrtc:offer', callUuid: msg.callUuid, callSessionToken: callSessionTokenRef.current, sdp: offer });
             } catch (err) {
               console.error('[WebRTC] Create offer error:', err);
               sendWs({ type: 'webrtc:failed', callUuid: msg.callUuid });
@@ -543,7 +575,7 @@ export function CallProvider({ children }) {
             if (pc.signalingState === 'have-remote-offer') {
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
-              sendWs({ type: 'webrtc:answer', callUuid: msg.callUuid, sdp: answer });
+              sendWs({ type: 'webrtc:answer', callUuid: msg.callUuid, callSessionToken: callSessionTokenRef.current, sdp: answer });
             }
           } catch (err) {
             console.error('[WebRTC] Offer handle error:', err);
@@ -657,6 +689,10 @@ export function CallProvider({ children }) {
         notify('No internet connection. Turn on Wi-Fi or Mobile Data to start a live call.', 'error');
         return;
       }
+      const effConn = typeof navigator !== 'undefined' ? (navigator.connection?.effectiveType || '') : '';
+      if (effConn === 'slow-2g' && callType === 'video') {
+        notify('Very weak network detected — adjusting video quality automatically.', 'info');
+      }
       initiatingRef.current = true;
       const isFemaleCaller = user?.role === 'female';
       const rate = Number(target.ratePerMinute || 30);
@@ -710,7 +746,7 @@ export function CallProvider({ children }) {
       notify('No internet connection. Turn on Wi-Fi or Mobile Data to accept this call.', 'error');
       return;
     }
-    sendWs({ type: 'call:accept', callUuid: callState.callUuid });
+    sendWs({ type: 'call:accept', callUuid: callState.callUuid, callSessionToken: callSessionTokenRef.current });
   };
 
   const rejectCall = () => {

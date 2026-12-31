@@ -8,6 +8,7 @@ import { query, generatePublicId, withTransaction } from '../db/index.js';
 import { authenticate, signToken } from '../middleware/auth.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import { calculateAge, isAdult, getActiveSubscription, getSetting } from '../utils/helpers.js';
+import { logAudit } from '../utils/audit.js';
 import { config } from '../config.js';
 
 const router = express.Router();
@@ -142,6 +143,7 @@ router.post('/register', authLimiter, upload.single('photo'), async (req, res) =
     });
 
     const token = signToken(user);
+    logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.register', targetType: 'user', targetId: user.public_id, metadata: { gender: data.gender, city: data.city }, req });
     return res.status(201).json({
       token,
       user: {
@@ -175,6 +177,7 @@ router.post('/login', authLimiter, async (req, res) => {
     );
     const user = result.rows[0];
     if (!user || user.status === 'deleted') {
+      logAudit({ actorUserId: null, actorRole: 'anonymous', action: 'auth.login_failed', targetType: 'user', targetId: identifier.slice(0, 40), metadata: { reason: 'not_found' }, req });
       return res.status(401).json({ error: 'Invalid User ID / Username or password' });
     }
     if (user.status === 'suspended') {
@@ -186,8 +189,10 @@ router.post('/login', authLimiter, async (req, res) => {
 
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) {
+      logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.login_failed', targetType: 'user', targetId: user.public_id, req });
       return res.status(401).json({ error: 'Invalid User ID / Username or password' });
     }
+    logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.login', targetType: 'user', targetId: user.public_id, req });
 
     const token = signToken(user);
     const safeUser = {
@@ -275,6 +280,7 @@ router.post('/forgot-password/reset', recoveryLimiter, async (req, res) => {
     }
     const newHash = await bcrypt.hash(String(newPassword), 10);
     await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [newHash, user.id]);
+    logAudit({ actorUserId: user.id, actorRole: 'user', action: 'auth.password_reset', targetType: 'user', targetId: user.id, req });
     return res.json({ message: 'Password updated successfully. You can now log in.' });
   } catch (err) {
     console.error('Reset password error:', err);
@@ -474,7 +480,32 @@ router.delete('/account', authenticate, async (req, res) => {
     await query('UPDATE female_profiles SET is_online = FALSE WHERE user_id = $1', [req.user.id]);
     req.app.get('broadcastPresence')?.(req.user.id, false);
   }
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'auth.account_delete', targetType: 'user', targetId: req.user.public_id, req });
   res.json({ message: 'Your account has been permanently deactivated and removed from discovery.' });
+});
+
+// POST /api/auth/push-token — Register FCM/APNs/Web device token for background call push
+router.post('/push-token', authenticate, async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  const platform = ['android', 'ios', 'web'].includes(req.body?.platform) ? req.body.platform : 'android';
+  if (!token || token.length < 16 || token.length > 512) {
+    return res.status(400).json({ error: 'Valid push token required' });
+  }
+  await query(
+    `INSERT INTO push_tokens (user_id, token, platform, updated_at)
+     VALUES ($1, $2, $3, NOW())
+     ON CONFLICT (token) DO UPDATE SET user_id = $1, platform = $3, updated_at = NOW()`,
+    [req.user.id, token, platform]
+  );
+  res.json({ registered: true });
+});
+
+router.delete('/push-token', authenticate, async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  if (token) {
+    await query('DELETE FROM push_tokens WHERE user_id = $1 AND token = $2', [req.user.id, token]);
+  }
+  res.json({ removed: true });
 });
 
 export default router;

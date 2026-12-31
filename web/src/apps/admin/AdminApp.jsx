@@ -51,6 +51,7 @@ export default function AdminApp() {
   const [settings, setSettings] = useState([]);
   const [settingsDraft, setSettingsDraft] = useState({});
   const [metrics, setMetrics] = useState(null);
+  const [auditLogs, setAuditLogs] = useState([]);
 
   const [showAddHost, setShowAddHost] = useState(false);
   const [newHost, setNewHost] = useState({
@@ -91,7 +92,11 @@ export default function AdminApp() {
   }, []);
   const loadWithdrawals = useCallback(async () => setWithdrawals((await apiFetch('/api/admin/withdrawals')).withdrawals || []), []);
   const loadLedger = useCallback(async () => setLedger((await apiFetch('/api/admin/ledger')).entries || []), []);
-  const loadReports = useCallback(async () => setReports((await apiFetch('/api/admin/reports')).reports || []), []);
+  const loadReports = useCallback(async () => {
+    const [r, a] = await Promise.all([apiFetch('/api/admin/reports'), apiFetch('/api/admin/audit-logs')]);
+    setReports(r.reports || []);
+    setAuditLogs(a.logs || []);
+  }, []);
   const loadSettings = useCallback(async () => {
     const [d, m] = await Promise.all([apiFetch('/api/admin/settings'), apiFetch('/api/admin/metrics')]);
     setSettings(d.settings || []);
@@ -846,6 +851,29 @@ export default function AdminApp() {
                 </tbody>
               </table>
             </div>
+
+            <div className="cupid-card rounded-3xl p-5 overflow-x-auto">
+              <h3 className="text-sm font-extrabold text-[#1E1646] mb-3">Security & Activity Audit Logs</h3>
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-purple-100 text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-4">Time</th><th className="py-2 pr-4">Actor</th><th className="py-2 pr-4">Action</th><th className="py-2">Target</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-purple-50">
+                  {auditLogs.length === 0 ? (
+                    <tr><td colSpan={4} className="py-5 text-center text-slate-500">No audit logs yet.</td></tr>
+                  ) : auditLogs.slice(0, 40).map((a) => (
+                    <tr key={a.id}>
+                      <td className="py-2 pr-4 text-slate-500 whitespace-nowrap">{formatDateTime(a.created_at)}</td>
+                      <td className="py-2 pr-4 font-semibold">{a.actor_public_id || a.actor_role}</td>
+                      <td className="py-2 pr-4 font-mono text-[11px] text-purple-700">{a.action}</td>
+                      <td className="py-2 text-slate-600">{a.target_type} {a.target_id}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -881,6 +909,8 @@ export default function AdminApp() {
                   <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Uptime / Sockets</div><div className="font-extrabold">{metrics.uptimeSec}s / {metrics.connectedSockets}</div></div>
                   <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Calls (Att / Conn / Fail)</div><div className="font-extrabold">{metrics.calls?.attempted || 0} / {metrics.calls?.connected || 0} / {metrics.calls?.failed || 0}</div></div>
                   <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">API Errors</div><div className="font-extrabold">{metrics.apiErrors || 0}</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">API Latency (avg / p95)</div><div className="font-extrabold">{metrics.perf?.avgLatencyMs || 0} / {metrics.perf?.p95LatencyMs || 0} ms</div></div>
+                  <div className="rounded-xl bg-[#F8F5FF] p-3"><div className="text-slate-500">Closed-App Push (FCM)</div><div className={`font-extrabold ${metrics.pushConfigured ? 'text-emerald-600' : 'text-amber-600'}`}>{metrics.pushConfigured ? 'Active' : 'In-App Only'}</div></div>
                 </div>
               </div>
             )}

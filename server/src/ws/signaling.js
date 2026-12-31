@@ -4,6 +4,47 @@ import { WebSocketServer } from 'ws';
 import { config } from '../config.js';
 import { query, withTransaction } from '../db/index.js';
 import { formatSeconds, getSetting } from '../utils/helpers.js';
+import { dispatchIncomingCallPush } from '../services/notifications.js';
+import { logger } from '../utils/logger.js';
+
+/**
+ * Disaster recovery: cleans up any call_sessions left stuck in ringing/connecting/connected
+ * when the server restarts or terminates unexpectedly (prevents ghost calls & double billing).
+ */
+export async function recoverOrphanedCalls() {
+  try {
+    const failedRes = await query(
+      `UPDATE call_sessions
+       SET status = 'failed', ended_at = NOW(), end_reason = 'server_restart'
+       WHERE status IN ('ringing', 'connecting')
+       RETURNING id`
+    );
+    const activeRes = await query(
+      `UPDATE call_sessions
+       SET status = 'completed', ended_at = NOW(), end_reason = 'server_restart'
+       WHERE status = 'connected'
+       RETURNING id`
+    );
+    return failedRes.rows.length + activeRes.rows.length;
+  } catch (err) {
+    logger.warn('recover_orphaned_calls_error', { message: err?.message });
+    return 0;
+  }
+}
+
+function signCallSessionToken(userId, callUuid, side) {
+  return jwt.sign({ typ: 'call_session', sub: Number(userId), callUuid, side }, config.jwtSecret, { expiresIn: '2h' });
+}
+
+function verifyCallSessionToken(token, expectedUserId, expectedCallUuid) {
+  if (!token) return true; // Allows verified WS owner JWT when token isn't supplied by older clients
+  try {
+    const p = jwt.verify(token, config.jwtSecret);
+    return p.typ === 'call_session' && Number(p.sub) === Number(expectedUserId) && p.callUuid === expectedCallUuid;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * WebRTC Signaling & Server-Authoritative Live ₹30/min Billing Engine
@@ -521,9 +562,13 @@ export function attachSignalingServer(httpServer, app) {
               }
             }, ringTimeoutMs);
 
+            const initiatorToken = signCallSessionToken(user.id, callUuid, 'caller');
+            const receiverToken = signCallSessionToken(targetUserId, callUuid, 'callee');
+
             sendToSocket(ws, {
               type: 'call:ringing',
               callUuid,
+              callSessionToken: initiatorToken,
               callType,
               ratePerMinute,
               walletBalance,
@@ -536,10 +581,20 @@ export function attachSignalingServer(httpServer, app) {
             const receiverOnline = sendToUser(targetUserId, {
               type: 'call:incoming',
               callUuid,
+              callSessionToken: receiverToken,
               callType,
               ratePerMinute,
               peer: { id: user.id, publicId: user.public_id, name: user.full_name, photoUrl: user.photo_url, city: user.city },
             });
+
+            // Dispatch OS push notification asynchronously (fault-isolated, never delays WS ring)
+            dispatchIncomingCallPush({
+              receiverUserId: targetUserId,
+              callerName: user.full_name,
+              callerPublicId: user.public_id,
+              callUuid,
+              callType,
+            }).catch(() => {});
 
             if (!receiverOnline) {
               sendToUser(user.id, {
@@ -559,6 +614,10 @@ export function attachSignalingServer(httpServer, app) {
         if (msg.type === 'call:accept') {
           const call = activeCalls.get(msg.callUuid);
           if (!call || call.receiverId !== user.id || call.status !== 'ringing') return;
+          if (!verifyCallSessionToken(msg.callSessionToken, user.id, call.callUuid)) {
+            sendToSocket(ws, { type: 'call:error', error: 'Invalid call session token.' });
+            return;
+          }
 
           if (call.ringTimer) clearTimeout(call.ringTimer);
           call.status = 'connecting';
@@ -689,6 +748,10 @@ export function attachSignalingServer(httpServer, app) {
           const call = activeCalls.get(msg.callUuid);
           if (!call) return;
           if (call.maleUserId !== user.id && call.femaleUserId !== user.id) return;
+          if (!verifyCallSessionToken(msg.callSessionToken, user.id, call.callUuid)) {
+            sendToSocket(ws, { type: 'call:error', error: 'Unauthorized signaling token.' });
+            return;
+          }
           const isMaleSender = user.id === call.maleUserId;
           // Ignore stale/duplicate tabs trying to hijack an active call's SDP negotiation
           const expectedWs = isMaleSender ? call.maleWs : call.femaleWs;

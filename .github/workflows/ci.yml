@@ -1,0 +1,40 @@
+name: CupidConnect CI Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies
+        run: npm run install:all
+      - name: Backend syntax checks
+        run: |
+          node --check server/src/index.js
+          node --check server/src/config.js
+          node --check server/src/db/index.js
+          node --check server/src/ws/signaling.js
+          node --check server/src/routes/auth.js
+          node --check server/src/routes/calls.js
+          node --check server/src/routes/admin.js
+          node --check server/src/routes/wallet.js
+          node --check server/src/routes/subscriptions.js
+          node --check server/src/routes/female.js
+          node --check server/src/routes/profiles.js
+      - name: Run unit tests
+        run: node --test server/test/unit.test.js
+      - name: Build production frontend
+        run: npm --prefix web run build
+      - name: Verify bundle contains no dev credentials or offline mocks
+        run: |
+          ! grep -rn "Admin@123" web/dist/assets/
+          ! grep -rn "OFFLINE_PROFILES" web/dist/assets/
+          ! grep -rn "demo-preview" web/dist/assets/

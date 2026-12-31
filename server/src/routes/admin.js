@@ -3,6 +3,8 @@ import bcrypt from 'bcryptjs';
 import { query, withTransaction, generatePublicId } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { calculateAge, formatSeconds } from '../utils/helpers.js';
+import { logAudit } from '../utils/audit.js';
+import { isPushConfigured } from '../services/notifications.js';
 import { config, hasTurnRelay } from '../config.js';
 import { getDbMode } from '../db/index.js';
 
@@ -170,6 +172,7 @@ router.put('/users/:id', async (req, res) => {
     await query('UPDATE female_profiles SET is_online = FALSE WHERE user_id = $1', [userId]);
     req.app.get('broadcastPresence')?.(userId, false);
   }
+  logAudit({ actorUserId: req.user.id, actorRole: 'admin', action: 'admin.user_status_change', targetType: 'user', targetId: userId, metadata: { status, city }, req });
   res.json({ message: 'User updated successfully' });
 });
 
@@ -261,6 +264,7 @@ router.put('/females/:id', async (req, res) => {
   if (isOnline !== undefined) {
     req.app.get('broadcastPresence')?.(userId, Boolean(isOnline));
   }
+  logAudit({ actorUserId: req.user.id, actorRole: 'admin', action: 'admin.female_updated', targetType: 'female_host', targetId: userId, metadata: { approvalStatus, idVerified, ratePerMinute, isOnline }, req });
   res.json({ message: 'Female host profile updated' });
 });
 
@@ -561,6 +565,7 @@ router.get('/metrics', async (req, res) => {
     dbMode: getDbMode(),
     paymentMode: config.isRazorpayLive ? 'razorpay_live' : 'sandbox_hmac_verified',
     hasTurnRelay: hasTurnRelay(),
+    pushConfigured: isPushConfigured(),
     uptimeSec: Math.round(process.uptime()),
     memoryMb: {
       rss: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
@@ -569,8 +574,22 @@ router.get('/metrics', async (req, res) => {
     connectedSockets: req.app.get('getConnectedSocketCount')?.() || 0,
     liveCalls: req.app.get('getLiveCallCount')?.() || 0,
     apiErrors: req.app.get('getApiErrorCount')?.() || 0,
+    perf: req.app.get('getPerfMetrics')?.() || {},
     calls: callMetrics,
   });
+});
+
+// Audit Logs (Admin only — security & operational accountability)
+router.get('/audit-logs', async (_req, res) => {
+  const result = await query(`
+    SELECT a.id, a.actor_role, a.action, a.target_type, a.target_id, a.metadata_json, a.ip_address, a.created_at,
+           u.public_id AS actor_public_id, u.full_name AS actor_name
+    FROM audit_logs a
+    LEFT JOIN users u ON u.id = a.actor_user_id
+    ORDER BY a.created_at DESC
+    LIMIT 150
+  `);
+  res.json({ logs: result.rows });
 });
 
 // Platform Settings

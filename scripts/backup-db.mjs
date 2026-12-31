@@ -20,6 +20,8 @@ const TABLES = [
   'withdrawals',
   'reports',
   'blocks',
+  'audit_logs',
+  'push_tokens',
 ];
 
 async function run() {

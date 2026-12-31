@@ -3,6 +3,25 @@ import assert from 'node:assert/strict';
 import { calculateAge, isAdult, formatSeconds } from '../src/utils/helpers.js';
 import { getIceServers, hasTurnRelay } from '../src/config.js';
 import { createRateLimiter } from '../src/middleware/rateLimit.js';
+import { logger } from '../src/utils/logger.js';
+
+test('logger.sanitize redacts passwords, tokens, secrets, and payment details', () => {
+  const clean = logger.sanitize({
+    username: 'rohan',
+    password: 'SecretPassword!',
+    authorization: 'Bearer xyz',
+    callSessionToken: 'jwt123',
+    upi_id: 'rohan@okaxis',
+    nested: { face_template_json: '[0.1,0.2]', safe: 'ok' },
+  });
+  assert.equal(clean.username, 'rohan');
+  assert.equal(clean.password, '[REDACTED]');
+  assert.equal(clean.authorization, '[REDACTED]');
+  assert.equal(clean.callSessionToken, '[REDACTED]');
+  assert.equal(clean.upi_id, '[REDACTED]');
+  assert.equal(clean.nested.face_template_json, '[REDACTED]');
+  assert.equal(clean.nested.safe, 'ok');
+});
 
 test('calculateAge & isAdult enforce 18+ strictly', () => {
   assert.equal(isAdult('2015-01-01'), false);

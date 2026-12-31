@@ -3,6 +3,7 @@ import { query } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { formatSeconds, getSetting } from '../utils/helpers.js';
 import { getIceServers, hasTurnRelay } from '../config.js';
+import { logAudit } from '../utils/audit.js';
 
 const router = express.Router();
 
@@ -187,6 +188,7 @@ router.post('/:id/dispute', authenticate, requireRole('male', 'female'), async (
   if (!result.rows[0]) {
     return res.status(404).json({ error: 'Call session not found' });
   }
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'call.dispute_created', targetType: 'call', targetId: callId, req });
   res.json({ message: 'Dispute logged for admin review.' });
 });
 

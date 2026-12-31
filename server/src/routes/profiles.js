@@ -2,6 +2,7 @@ import express from 'express';
 import { query } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { calculateAge } from '../utils/helpers.js';
+import { logAudit } from '../utils/audit.js';
 
 const router = express.Router();
 
@@ -77,6 +78,7 @@ router.post('/report', authenticate, async (req, res) => {
      VALUES ($1, $2, $3, $4, $5)`,
     [req.user.id, Number(reportedUserId), callSessionId ? Number(callSessionId) : null, String(reason).slice(0, 120), String(details || '').slice(0, 500)]
   );
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'safety.report_created', targetType: 'user', targetId: reportedUserId, metadata: { callSessionId }, req });
   res.status(201).json({ message: 'Report submitted safely. Our moderation team will review it.' });
 });
 
@@ -92,6 +94,7 @@ router.post('/block', authenticate, async (req, res) => {
      ON CONFLICT (blocker_id, blocked_user_id) DO NOTHING`,
     [req.user.id, Number(blockedUserId)]
   );
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'safety.user_blocked', targetType: 'user', targetId: blockedUserId, req });
   res.status(201).json({ message: 'User blocked. They can no longer contact or see you.' });
 });
 

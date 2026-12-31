@@ -246,3 +246,28 @@ CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks(blocked_user_id);
 CREATE INDEX IF NOT EXISTS idx_reports_status ON reports(status);
 CREATE INDEX IF NOT EXISTS idx_ledger_created ON ledger_entries(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status);
+
+-- 11. Enterprise Audit Logs (Immutable activity trail — never stores passwords/tokens/media)
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id SERIAL PRIMARY KEY,
+  actor_user_id INT REFERENCES users(id) ON DELETE SET NULL,
+  actor_role VARCHAR(20) NOT NULL DEFAULT 'system',
+  action VARCHAR(80) NOT NULL,
+  target_type VARCHAR(40) DEFAULT '',
+  target_id VARCHAR(64) DEFAULT '',
+  metadata_json TEXT DEFAULT '{}',
+  ip_address VARCHAR(64) DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
+
+-- 12. Device Push Tokens (FCM / APNs registration for minimized/closed app notifications)
+CREATE TABLE IF NOT EXISTS push_tokens (
+  id SERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token TEXT UNIQUE NOT NULL,
+  platform VARCHAR(20) NOT NULL DEFAULT 'android' CHECK (platform IN ('android', 'ios', 'web')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);

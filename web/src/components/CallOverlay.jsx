@@ -226,11 +226,13 @@ export default function CallOverlay() {
             </div>
           )}
 
-          {(!networkInfo?.online || isReconnecting) && (
+          {(!networkInfo?.online || isReconnecting || qualityInfo?.tier === 'weak') && (
             <div className="rounded-xl bg-amber-600/90 border border-amber-300/40 px-3 py-1.5 text-[11px] font-bold text-white text-center backdrop-blur">
               {!networkInfo?.online
                 ? 'No Wi-Fi / Mobile Data detected — reconnecting...'
-                : 'Weak connection — attempting automatic reconnect...'}
+                : isReconnecting
+                ? 'Weak connection — attempting automatic reconnect...'
+                : `Weak network (${qualityInfo.lossPct}% loss • ${qualityInfo.jitterMs}ms jitter) — adjusting video quality...`}
             </div>
           )}
 

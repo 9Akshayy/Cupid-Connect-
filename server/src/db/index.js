@@ -16,6 +16,13 @@ export function getDbMode() {
   return mode;
 }
 
+export async function closeDb() {
+  if (driver) {
+    try { await driver.close(); } catch {}
+    driver = null;
+  }
+}
+
 export async function initDb() {
   if (driver) return driver;
 
