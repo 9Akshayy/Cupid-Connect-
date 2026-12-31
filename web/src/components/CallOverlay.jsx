@@ -110,7 +110,7 @@ export default function CallOverlay() {
         )}
 
         <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/75 to-transparent" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/90 via-black/50 to-transparent" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-96 bg-gradient-to-t from-black/95 via-black/60 to-transparent" />
 
         {/* Top Bar: Honest status pill + timer | Local PiP */}
         <div className="relative z-10 flex items-start justify-between p-4 pt-5">
@@ -152,35 +152,33 @@ export default function CallOverlay() {
           </div>
         </div>
 
-        {/* Center Status when Ringing or Connecting */}
-        {!isConnected && (
-          <div className="relative z-10 flex flex-col items-center text-center px-6">
-            <div className="relative mb-3">
-              <span className="absolute -inset-3 rounded-full border-2 border-pink-400/70 ring-pulse" />
-              <div className="rounded-full bg-purple-900/80 border border-white/30 px-4 py-1.5 text-xs font-bold backdrop-blur">
-                {isConnecting
-                  ? `Connecting ${isVideo ? 'Video' : 'Audio'} with ${peerName}...`
-                  : isIncomingRinging
-                  ? `Incoming ${isVideo ? 'Video' : 'Audio'} Call`
-                  : `Calling ${peerName}...`}
-              </div>
-            </div>
-            <h2 className="text-3xl font-extrabold drop-shadow-lg leading-tight">
-              {isIncomingRinging ? `${peerName} is Calling You` : peerName}
-            </h2>
-            <p className="text-sm text-purple-100 mt-1">
-              {callState.peer?.publicId} • {callState.peer?.city || 'Mumbai'}
-            </p>
-            {isConnecting && (
-              <p className="mt-2 rounded-full bg-black/50 px-3 py-1 text-[11px] font-medium text-amber-200">
-                Billing starts only after live connection succeeds
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* Bottom Controls */}
+        {/* Bottom Stack: Caller Banner (above buttons so caller's face stays unobstructed!) + Controls */}
         <div className="relative z-10 px-4 pb-8 space-y-4">
+          {!isConnected && (
+            <div className="flex flex-col items-center text-center px-2 pb-1">
+              <div className="relative mb-2.5">
+                <span className="absolute -inset-2.5 rounded-full border-2 border-pink-400/70 ring-pulse" />
+                <div className="rounded-full bg-purple-900/85 border border-white/30 px-4 py-1 text-xs font-bold backdrop-blur">
+                  {isConnecting
+                    ? `Connecting ${isVideo ? 'Video' : 'Audio'} with ${peerName}...`
+                    : isIncomingRinging
+                    ? `Incoming ${isVideo ? 'Video' : 'Audio'} Call`
+                    : `Calling ${peerName}...`}
+                </div>
+              </div>
+              <h2 className="text-[26px] font-extrabold drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)] leading-tight">
+                {isIncomingRinging ? `${peerName} is Calling You` : peerName}
+              </h2>
+              <p className="text-xs font-semibold text-purple-100 mt-1 drop-shadow">
+                {callState.peer?.publicId} • {callState.peer?.city || 'Mumbai'}
+              </p>
+              {isConnecting && (
+                <p className="mt-2 rounded-full bg-black/60 px-3 py-1 text-[11px] font-medium text-amber-200">
+                  Billing starts only after live connection succeeds
+                </p>
+              )}
+            </div>
+          )}
           {isConnected && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               {user?.role === 'male' ? (
