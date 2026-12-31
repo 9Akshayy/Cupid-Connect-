@@ -41,19 +41,22 @@ router.get('/overview', async (_req, res) => {
   const defaultRate = Number(defaultRateRes.rows[0]?.value || 30);
 
   const subRevenue = Number(c.total_sub_revenue);
+  const walletRecharges = Number(c.total_wallet_recharges || 0);
+  const maleCallCharges = Number(c.total_male_call_charges || 0);
   const femaleEarnings = Number(c.total_female_earnings);
-  const netPlatformRevenue = Number((subRevenue - femaleEarnings - Number(c.total_refunds)).toFixed(2));
+  const netPlatformRevenue = Number((subRevenue + walletRecharges - femaleEarnings - Number(c.total_refunds)).toFixed(2));
 
   const featuredPrice = Number(featuredPlan.price_inr);
   const featuredHours = Number(featuredPlan.included_hours);
   const maxTheoreticalLiabilityPerPlan = featuredHours * 60 * defaultRate;
   const breakEvenMinutes = defaultRate > 0 ? Number((featuredPrice / defaultRate).toFixed(1)) : 0;
 
-  // Recent 7-day trend for charts
+  // Recent 7-day trend for charts (includes both subscriptions & wallet recharges)
   const trendRes = await query(`
     SELECT
       TO_CHAR(d, 'Mon DD') AS label,
-      COALESCE((SELECT SUM(amount_inr) FROM payments WHERE status = 'paid' AND DATE(verified_at) = d), 0) AS revenue,
+      COALESCE((SELECT SUM(amount_inr) FROM payments WHERE status = 'paid' AND DATE(verified_at) = d), 0)
+        + COALESCE((SELECT SUM(total_credit_inr) FROM wallet_transactions WHERE status = 'paid' AND DATE(verified_at) = d), 0) AS revenue,
       COALESCE((SELECT SUM(female_earned_inr) FROM call_sessions WHERE DATE(started_at) = d), 0) AS payouts,
       COALESCE((SELECT SUM(connected_seconds)/60.0 FROM call_sessions WHERE DATE(started_at) = d), 0) AS minutes
     FROM generate_series(CURRENT_DATE - 6, CURRENT_DATE, '1 day'::interval) AS d
@@ -163,6 +166,7 @@ router.put('/users/:id', async (req, res) => {
   );
   if (status === 'suspended' || status === 'inactive') {
     await query('UPDATE female_profiles SET is_online = FALSE WHERE user_id = $1', [userId]);
+    req.app.get('broadcastPresence')?.(userId, false);
   }
   res.json({ message: 'User updated successfully' });
 });
@@ -389,7 +393,7 @@ router.get('/calls', async (_req, res) => {
   const result = await query(`
     SELECT c.id, c.call_uuid, c.call_type, c.status, c.rate_per_minute_snapshot,
            c.started_at, c.connected_at, c.ended_at, c.connected_seconds, c.billed_seconds,
-           c.female_earned_inr, c.end_reason, c.disputed, c.dispute_note, c.dispute_status,
+           c.male_charged_inr, c.female_earned_inr, c.end_reason, c.disputed, c.dispute_note, c.dispute_status,
            mu.public_id AS male_public_id, mu.full_name AS male_name,
            fu.public_id AS female_public_id, fu.full_name AS female_name
     FROM call_sessions c
@@ -404,6 +408,7 @@ router.get('/calls', async (_req, res) => {
       ...c,
       duration_formatted: formatSeconds(c.connected_seconds),
       rate_per_minute_snapshot: Number(c.rate_per_minute_snapshot),
+      male_charged_inr: Number(c.male_charged_inr || 0),
       female_earned_inr: Number(c.female_earned_inr),
     })),
   });
@@ -411,8 +416,10 @@ router.get('/calls', async (_req, res) => {
 
 router.put('/calls/:id/dispute', async (req, res) => {
   const callId = Number(req.params.id);
-  const { disputeStatus } = req.body || {};
-  await query('UPDATE call_sessions SET dispute_status = $1 WHERE id = $2', [disputeStatus || 'resolved', callId]);
+  const allowed = ['open', 'resolved', 'dismissed'];
+  const disputeStatus = allowed.includes(req.body?.disputeStatus) ? req.body.disputeStatus : 'resolved';
+  const upd = await query('UPDATE call_sessions SET dispute_status = $1 WHERE id = $2 RETURNING id', [disputeStatus, callId]);
+  if (!upd.rows[0]) return res.status(404).json({ error: 'Call session not found' });
   res.json({ message: 'Dispute status updated' });
 });
 
@@ -536,8 +543,11 @@ router.get('/reports', async (_req, res) => {
 });
 
 router.put('/reports/:id', async (req, res) => {
-  await query('UPDATE reports SET status = $1 WHERE id = $2', [req.body.status || 'resolved', Number(req.params.id)]);
-  res.json({ message: 'Report status updated' });
+  const allowed = ['open', 'reviewed', 'resolved', 'dismissed'];
+  const status = allowed.includes(req.body?.status) ? req.body.status : 'resolved';
+  const upd = await query('UPDATE reports SET status = $1 WHERE id = $2 RETURNING id', [status, Number(req.params.id)]);
+  if (!upd.rows[0]) return res.status(404).json({ error: 'Report not found' });
+  res.json({ message: `Report marked ${status}` });
 });
 
 // Platform Settings

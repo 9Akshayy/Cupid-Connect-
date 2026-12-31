@@ -31,7 +31,6 @@ export default function AuthPage() {
   const [showConfirmPass, setShowConfirmPass] = useState(false);
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [serverDraft, setServerDraft] = useState(() => getApiBaseUrl());
-  const [showHints, setShowHints] = useState(false);
   const [showFaceModal, setShowFaceModal] = useState(false);
 
   // Login — User ID / Username + Password ONLY
@@ -77,13 +76,6 @@ export default function AuthPage() {
     } finally {
       setBusy(false);
     }
-  };
-
-  const quickFill = (id, pass) => {
-    setErrorMsg('');
-    setIdentifier(id);
-    setPassword(pass);
-    setShowHints(false);
   };
 
   const handleRegister = async (e) => {
@@ -319,37 +311,6 @@ export default function AuthPage() {
                 <UserPlus className="h-5 w-5" />
                 <span>Create New Account</span>
               </button>
-
-              {/* Subtle collapsible Test Accounts link so Login stays clean like reference */}
-              <div className="mt-auto pt-4 text-center">
-                <button
-                  type="button"
-                  onClick={() => setShowHints(!showHints)}
-                  className="text-[11px] font-semibold text-slate-400 hover:text-purple-700"
-                >
-                  {showHints ? 'Hide Test Accounts' : 'Quick Test Accounts'}
-                </button>
-                {showHints && (
-                  <div className="mt-2 grid grid-cols-2 gap-1.5 text-left">
-                    {[
-                      { id: 'arjun', pass: 'Pass@123', label: 'Male (Active)', sub: 'arjun' },
-                      { id: 'rohan', pass: 'Pass@123', label: 'Male (No Plan)', sub: 'rohan' },
-                      { id: 'ananya', pass: 'Pass@123', label: 'Female Host', sub: 'ananya' },
-                      { id: 'superadmin', pass: 'Admin@123', label: 'Super Admin', sub: 'superadmin' },
-                    ].map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() => quickFill(a.id, a.pass)}
-                        className="rounded-xl bg-purple-50 border border-purple-100 px-2.5 py-1.5 text-[11px] hover:border-purple-400"
-                      >
-                        <div className="font-bold text-[#1E1646]">{a.label}</div>
-                        <div className="text-slate-500">{a.sub}</div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
             </div>
           </div>
         )}

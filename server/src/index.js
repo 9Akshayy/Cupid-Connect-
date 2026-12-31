@@ -70,6 +70,9 @@ if (fs.existsSync(webDist)) {
 // Global error handler
 app.use((err, _req, res, _next) => {
   console.error('[API Error]', err);
+  if (err.code === 'LIMIT_FILE_SIZE' || /Only JPG|Invalid/i.test(err.message || '')) {
+    return res.status(400).json({ error: err.message || 'Invalid upload or request' });
+  }
   res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
 });
 

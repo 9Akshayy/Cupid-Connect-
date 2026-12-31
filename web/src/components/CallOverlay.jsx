@@ -73,10 +73,6 @@ export default function CallOverlay() {
   const hasRemoteVideo = isVideo && remoteStream?.getVideoTracks()?.length > 0;
   const hasLocalVideo = isVideo && localStream?.getVideoTracks()?.length > 0 && !cameraOff;
 
-  const remSecs = callState.remainingSeconds || 0;
-  const remH = Math.floor(remSecs / 3600);
-  const remM = Math.floor((remSecs % 3600) / 60);
-
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-md">
       {/* Proper Android Portrait Call Shell */}
@@ -223,30 +219,34 @@ export default function CallOverlay() {
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="grid grid-cols-4 gap-2 text-center">
-                <button onClick={toggleMic} className="flex flex-col items-center gap-1.5">
+              <div className={`grid ${isVideo ? 'grid-cols-4' : 'grid-cols-2 max-w-[220px] mx-auto'} gap-2 text-center`}>
+                <button onClick={toggleMic} aria-label={micMuted ? 'Unmute Microphone' : 'Mute Microphone'} className="flex flex-col items-center gap-1.5">
                   <div className={`flex h-12 w-12 items-center justify-center rounded-full backdrop-blur-md transition ${micMuted ? 'bg-rose-500' : 'bg-white/20 hover:bg-white/30'}`}>
                     {micMuted ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
                   </div>
-                  <span className="text-[11px] font-semibold">Mute</span>
+                  <span className="text-[11px] font-semibold">{micMuted ? 'Unmute' : 'Mute'}</span>
                 </button>
-                <button onClick={toggleCamera} className="flex flex-col items-center gap-1.5">
-                  <div className={`flex h-12 w-12 items-center justify-center rounded-full backdrop-blur-md transition ${cameraOff ? 'bg-rose-500' : 'bg-white/20 hover:bg-white/30'}`}>
-                    {cameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
-                  </div>
-                  <span className="text-[11px] font-semibold">Camera</span>
-                </button>
-                <button onClick={switchCamera} className="flex flex-col items-center gap-1.5">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-md transition">
-                    <SwitchCamera className="h-5 w-5" />
-                  </div>
-                  <span className="text-[11px] font-semibold">Switch</span>
-                </button>
-                <button onClick={toggleSpeaker} className="flex flex-col items-center gap-1.5">
+                {isVideo && (
+                  <>
+                    <button onClick={toggleCamera} aria-label={cameraOff ? 'Turn Camera On' : 'Turn Camera Off'} className="flex flex-col items-center gap-1.5">
+                      <div className={`flex h-12 w-12 items-center justify-center rounded-full backdrop-blur-md transition ${cameraOff ? 'bg-rose-500' : 'bg-white/20 hover:bg-white/30'}`}>
+                        {cameraOff ? <VideoOff className="h-5 w-5" /> : <Video className="h-5 w-5" />}
+                      </div>
+                      <span className="text-[11px] font-semibold">{cameraOff ? 'Cam On' : 'Camera'}</span>
+                    </button>
+                    <button onClick={switchCamera} aria-label="Switch Camera" className="flex flex-col items-center gap-1.5">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-md transition">
+                        <SwitchCamera className="h-5 w-5" />
+                      </div>
+                      <span className="text-[11px] font-semibold">Switch</span>
+                    </button>
+                  </>
+                )}
+                <button onClick={toggleSpeaker} aria-label={speakerMuted ? 'Unmute Speaker' : 'Mute Speaker'} className="flex flex-col items-center gap-1.5">
                   <div className={`flex h-12 w-12 items-center justify-center rounded-full backdrop-blur-md transition ${speakerMuted ? 'bg-amber-500' : 'bg-white/20 hover:bg-white/30'}`}>
                     {speakerMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
                   </div>
-                  <span className="text-[11px] font-semibold">Speaker</span>
+                  <span className="text-[11px] font-semibold">{speakerMuted ? 'Muted' : 'Speaker'}</span>
                 </button>
               </div>
               <div className="flex justify-center">

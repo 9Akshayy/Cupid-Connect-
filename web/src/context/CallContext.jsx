@@ -5,7 +5,7 @@ import { useAuth } from './AuthContext';
 const CallContext = createContext(null);
 
 export function CallProvider({ children }) {
-  const { user, subscription, offlineMode, refreshMe, updateWalletBalance, notify } = useAuth();
+  const { user, refreshMe, updateWalletBalance, notify } = useAuth();
   const wsRef = useRef(null);
   const pcRef = useRef(null);
   const pcPromiseRef = useRef(null);
@@ -16,6 +16,7 @@ export function CallProvider({ children }) {
 
   const [wsConnected, setWsConnected] = useState(false);
   const [callState, setCallState] = useState(null);
+  const [lastCallEndedAt, setLastCallEndedAt] = useState(0);
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [micMuted, setMicMuted] = useState(false);
@@ -157,7 +158,9 @@ export function CallProvider({ children }) {
         try {
           const cfg = await apiFetch('/api/calls/ice-config');
           if (cfg.iceServers?.length) iceServers = cfg.iceServers;
-        } catch {}
+        } catch (err) {
+          console.warn('[WebRTC] ICE config fetch failed, using STUN fallback:', err?.message);
+        }
 
         const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4, iceTransportPolicy: 'all' });
         pcRef.current = pc;
@@ -215,7 +218,10 @@ export function CallProvider({ children }) {
         }
 
         return pc;
-      })();
+      })().catch((err) => {
+        pcPromiseRef.current = null;
+        throw err;
+      });
 
       return pcPromiseRef.current;
     },
@@ -224,7 +230,7 @@ export function CallProvider({ children }) {
 
   // Authenticated WebSocket lifecycle
   useEffect(() => {
-    if (!user || offlineMode || getToken().startsWith('offline_demo_')) {
+    if (!user || !getToken()) {
       wsRef.current?.close();
       wsRef.current = null;
       setWsConnected(false);
@@ -249,6 +255,9 @@ export function CallProvider({ children }) {
             ws.send(JSON.stringify({ type: 'ping' }));
           }
         }, 20000);
+      };
+      ws.onerror = () => {
+        setWsConnected(false);
       };
       ws.onclose = () => {
         clearInterval(pingTimer);
@@ -284,6 +293,11 @@ export function CallProvider({ children }) {
 
         if (msg.type === 'call:error') {
           notify(msg.error || 'Call could not be connected', 'error');
+          return;
+        }
+
+        if (msg.type === 'call:status_note' && msg.note) {
+          notify(msg.note, 'info');
           return;
         }
 
@@ -432,6 +446,7 @@ export function CallProvider({ children }) {
         if (msg.type === 'call:ended') {
           cleanupMedia();
           setCallState(null);
+          setLastCallEndedAt(Date.now());
           if (user.role === 'male' && msg.walletBalance !== undefined) {
             updateWalletBalance(msg.walletBalance);
           }
@@ -473,7 +488,7 @@ export function CallProvider({ children }) {
       cleanupMedia();
       wsRef.current?.close();
     };
-  }, [user?.id, user?.role, offlineMode, cleanupMedia, ensurePeerConnection, flushIceCandidates, notify, refreshMe, sendWs]);
+  }, [user?.id, user?.role, cleanupMedia, ensurePeerConnection, flushIceCandidates, notify, refreshMe, sendWs, updateWalletBalance]);
 
   const startCall = useCallback(
     async (host, callType = 'video') => {
@@ -483,36 +498,6 @@ export function CallProvider({ children }) {
         return;
       }
       const rate = Number(host.ratePerMinute || 30);
-      if (offlineMode) {
-        const bal = Number(user?.wallet_balance || 0);
-        if (bal < rate) {
-          setSubscriptionPrompt({
-            reason: 'INSUFFICIENT_BALANCE',
-            ratePerMinute: rate,
-            walletBalance: bal,
-            message: `Calls cost ₹${rate}/minute. Add money (min ₹${rate}) to call ${host.fullName}.`,
-            pendingCall: { host, callType },
-          });
-          return;
-        }
-        callTypeRef.current = callType;
-        setCallState({
-          callUuid: `demo-${Date.now()}`,
-          direction: 'outgoing',
-          status: 'connected',
-          callType,
-          peer: { id: host.id, publicId: host.publicId, name: host.fullName, photoUrl: host.photoUrl, city: host.city },
-          connectedSeconds: 0,
-          durationFormatted: '00:00:00',
-          ratePerMinute: rate,
-          walletBalance: bal,
-          chargedInr: 0,
-          remainingSeconds: Math.floor((bal / rate) * 60),
-          iceStatus: 'demo-preview',
-        });
-        acquireLocalMedia(callType, facingMode);
-        return;
-      }
       try {
         const check = await apiFetch('/api/calls/preflight', {
           method: 'POST',
@@ -538,12 +523,12 @@ export function CallProvider({ children }) {
           return;
         }
         const sent = sendWs({ type: 'call:initiate', femaleUserId: host.id, callType });
-        if (!sent) notify('Reconnecting live call server... please try again.', 'error');
+        if (!sent) notify('Connecting to live call server... please try again in a moment.', 'error');
       } catch (err) {
         notify(err.message || 'Call check failed', 'error');
       }
     },
-    [notify, sendWs, offlineMode, user?.wallet_balance, acquireLocalMedia, facingMode]
+    [notify, sendWs, user?.wallet_balance]
   );
 
   const acceptCall = () => {
@@ -562,12 +547,6 @@ export function CallProvider({ children }) {
 
   const cancelOrEndCall = () => {
     if (!callState) return;
-    if (String(callState.callUuid).startsWith('demo-')) {
-      cleanupMedia();
-      setCallState(null);
-      notify('Call ended (Demo Preview)', 'info');
-      return;
-    }
     if (callState.status === 'ringing' && callState.direction === 'outgoing') {
       sendWs({ type: 'call:cancel', callUuid: callState.callUuid });
     } else {
@@ -647,6 +626,7 @@ export function CallProvider({ children }) {
         wsConnected,
         networkInfo,
         callState,
+        lastCallEndedAt,
         localStream,
         remoteStream,
         micMuted,

@@ -1,7 +1,6 @@
 const TOKEN_KEY = 'cupidconnect_auth_token';
 const SERVER_URL_KEY = 'cupidconnect_server_url';
-const OFFLINE_MODE_KEY = 'cupidconnect_offline_mode';
-const REQUEST_TIMEOUT_MS = 4500;
+const REQUEST_TIMEOUT_MS = 6000;
 
 export function isNativeAndroid() {
   return Boolean(window.Capacitor?.isNativePlatform?.());
@@ -23,15 +22,6 @@ export function setApiBaseUrl(url) {
   const clean = String(url || '').trim().replace(/\/+$/, '');
   if (clean) localStorage.setItem(SERVER_URL_KEY, clean);
   else localStorage.removeItem(SERVER_URL_KEY);
-}
-
-export function isOfflineDemoMode() {
-  return localStorage.getItem(OFFLINE_MODE_KEY) === 'true';
-}
-
-export function setOfflineDemoMode(enabled) {
-  if (enabled) localStorage.setItem(OFFLINE_MODE_KEY, 'true');
-  else localStorage.removeItem(OFFLINE_MODE_KEY);
 }
 
 export function getWsBaseUrl() {

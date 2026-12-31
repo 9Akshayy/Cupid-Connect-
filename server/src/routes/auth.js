@@ -141,7 +141,12 @@ router.post('/register', upload.single('photo'), async (req, res) => {
     const token = signToken(user);
     return res.status(201).json({
       token,
-      user: { ...user, age: calculateAge(user.date_of_birth) },
+      user: {
+        ...user,
+        age: calculateAge(user.date_of_birth),
+        face_login_enabled: false,
+        wallet_balance: 0,
+      },
       message: `Account created! Your unique User ID is ${user.public_id}`,
     });
   } catch (err) {
@@ -253,7 +258,11 @@ router.post('/forgot-password/reset', async (req, res) => {
     if (!user) {
       return res.status(404).json({ error: 'Account not found' });
     }
-    const storedDob = new Date(user.date_of_birth).toISOString().slice(0, 10);
+    const dobRaw = user.date_of_birth;
+    const storedDob =
+      typeof dobRaw === 'string'
+        ? dobRaw.slice(0, 10)
+        : `${dobRaw.getFullYear()}-${String(dobRaw.getMonth() + 1).padStart(2, '0')}-${String(dobRaw.getDate()).padStart(2, '0')}`;
     if (storedDob !== String(dateOfBirth).slice(0, 10)) {
       return res.status(401).json({ error: 'Date of Birth does not match our records' });
     }
@@ -432,10 +441,18 @@ router.put('/profile', authenticate, upload.single('photo'), async (req, res) =>
       `UPDATE users
        SET full_name = $1, city = $2, bio = $3, photo_url = $4, updated_at = NOW()
        WHERE id = $5
-       RETURNING id, public_id, username, role, full_name, date_of_birth, gender, city, photo_url, bio, status, created_at`,
+       RETURNING id, public_id, username, role, full_name, date_of_birth, gender, city, photo_url, bio, status, face_login_enabled, wallet_balance, created_at`,
       [fullName, city, bio, photoUrl, req.user.id]
     );
-    res.json({ user: { ...updated.rows[0], age: calculateAge(updated.rows[0].date_of_birth) } });
+    const row = updated.rows[0];
+    res.json({
+      user: {
+        ...row,
+        age: calculateAge(row.date_of_birth),
+        face_login_enabled: Boolean(row.face_login_enabled),
+        wallet_balance: Number(row.wallet_balance || 0),
+      },
+    });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Could not update profile' });
   }
@@ -452,6 +469,7 @@ router.delete('/account', authenticate, async (req, res) => {
   );
   if (req.user.role === 'female') {
     await query('UPDATE female_profiles SET is_online = FALSE WHERE user_id = $1', [req.user.id]);
+    req.app.get('broadcastPresence')?.(req.user.id, false);
   }
   res.json({ message: 'Your account has been permanently deactivated and removed from discovery.' });
 });

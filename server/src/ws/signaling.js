@@ -239,10 +239,10 @@ export function attachSignalingServer(httpServer, app) {
         ratePerMinute: call.ratePerMinute,
       });
 
-      // Checkpoint DB every 5 seconds for crash resilience
-      if (call.connectedSeconds % 5 === 0) {
+      // Checkpoint DB every 5 seconds for crash resilience (only advance flushedChargedInr on success!)
+      if (call.connectedSeconds % 5 === 0 && !call.checkpointing) {
         const deltaInr = Number(Math.max(0, chargedInr - (call.flushedChargedInr || 0)).toFixed(2));
-        call.flushedChargedInr = chargedInr;
+        call.checkpointing = true;
         try {
           if (deltaInr > 0) {
             await query(
@@ -251,15 +251,20 @@ export function attachSignalingServer(httpServer, app) {
                WHERE id = $2`,
               [deltaInr, call.maleUserId]
             );
+            call.flushedChargedInr = Number(((call.flushedChargedInr || 0) + deltaInr).toFixed(2));
           }
-          await query(
-            `UPDATE call_sessions
-             SET connected_seconds = $1, billed_seconds = $1, male_charged_inr = $2, female_earned_inr = $2
-             WHERE id = $3`,
-            [call.connectedSeconds, chargedInr, call.dbId]
-          );
+          if (!call.finalized) {
+            await query(
+              `UPDATE call_sessions
+               SET connected_seconds = $1, billed_seconds = $1, male_charged_inr = $2, female_earned_inr = $2
+               WHERE id = $3`,
+              [call.connectedSeconds, chargedInr, call.dbId]
+            );
+          }
         } catch (err) {
           console.error('[WS] Tick checkpoint error:', err);
+        } finally {
+          call.checkpointing = false;
         }
       }
 
@@ -432,6 +437,7 @@ export function attachSignalingServer(httpServer, app) {
             maxSingleCallSeconds: maxCallMins * 60,
             connectedSeconds: 0,
             flushedChargedInr: 0,
+            checkpointing: false,
             finalized: false,
             ringTimer: null,
             tickTimer: null,

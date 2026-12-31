@@ -1,25 +1,66 @@
-import React, { useEffect, useState } from 'react';
-import { Wallet, Crown, CheckCircle2, X, ShieldCheck, CreditCard, PhoneCall, Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Wallet,
+  Crown,
+  CheckCircle2,
+  X,
+  ShieldCheck,
+  CreditCard,
+  PhoneCall,
+  Sparkles,
+  AlertCircle,
+  RefreshCw,
+} from 'lucide-react';
 import { apiFetch, formatINR } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useCall } from '../context/CallContext';
-import { OFFLINE_PLANS, OFFLINE_WALLET_PACKS } from '../lib/offlineDemo';
 
 export default function SubscriptionModal({ isOpen, onClose, reason, message, onActivated }) {
-  const { user, refreshMe, updateWalletBalance, notify, offlineMode, activateOfflineSubscription } = useAuth();
+  const { user, refreshMe, updateWalletBalance, notify } = useAuth();
   const { startCall, subscriptionPrompt } = useCall();
 
   const isWalletDefault = reason !== 'PURCHASE' || Boolean(subscriptionPrompt?.pendingCall);
   const [modalTab, setModalTab] = useState(isWalletDefault ? 'wallet' : 'plans');
-  const [packs, setPacks] = useState(OFFLINE_WALLET_PACKS);
-  const [plans, setPlans] = useState(OFFLINE_PLANS);
+  const [packs, setPacks] = useState([]);
+  const [plans, setPlans] = useState([]);
   const [callRate, setCallRate] = useState(subscriptionPrompt?.ratePerMinute || 30);
   const [selectedAmount, setSelectedAmount] = useState(300);
   const [customAmount, setCustomAmount] = useState('');
   const [selectedPlanId, setSelectedPlanId] = useState(null);
   const [paymentMethod, setPaymentMethod] = useState('upi');
   const [gatewayMode, setGatewayMode] = useState('sandbox_verified');
+  const [loadingOptions, setLoadingOptions] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [processing, setProcessing] = useState(false);
+
+  const loadPaymentOptions = useCallback(async () => {
+    setLoadingOptions(true);
+    setLoadError('');
+    try {
+      const [walletData, plansData] = await Promise.all([
+        apiFetch('/api/wallet/me'),
+        apiFetch('/api/subscriptions/plans'),
+      ]);
+      const nextPacks = walletData.packs || [];
+      setPacks(nextPacks);
+      if (walletData.callRatePerMinute) setCallRate(walletData.callRatePerMinute);
+      if (walletData.gatewayMode) setGatewayMode(walletData.gatewayMode);
+      if (nextPacks.length && !nextPacks.some((p) => p.amountInr === selectedAmount)) {
+        setSelectedAmount(nextPacks[1]?.amountInr || nextPacks[0].amountInr);
+      }
+
+      const nextPlans = plansData.plans || [];
+      setPlans(nextPlans);
+      if (!subscriptionPrompt?.preselectPlanId) {
+        const featured = nextPlans.find((p) => p.isFeatured) || nextPlans[0];
+        if (featured) setSelectedPlanId(featured.id);
+      }
+    } catch (err) {
+      setLoadError(err.message || 'Could not load payment packages from server.');
+    } finally {
+      setLoadingOptions(false);
+    }
+  }, [selectedAmount, subscriptionPrompt?.preselectPlanId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -28,36 +69,12 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
     if (subscriptionPrompt?.preselectPlanId) {
       setSelectedPlanId(subscriptionPrompt.preselectPlanId);
     }
-
-    if (offlineMode) {
-      setPacks(OFFLINE_WALLET_PACKS);
-      setPlans(OFFLINE_PLANS);
-      if (!subscriptionPrompt?.preselectPlanId) setSelectedPlanId(OFFLINE_PLANS[1].id);
-      return;
-    }
-
-    apiFetch('/api/wallet/me')
-      .then((d) => {
-        if (d.packs?.length) setPacks(d.packs);
-        if (d.callRatePerMinute) setCallRate(d.callRatePerMinute);
-        if (d.gatewayMode) setGatewayMode(d.gatewayMode);
-      })
-      .catch(() => {});
-
-    apiFetch('/api/subscriptions/plans')
-      .then((data) => {
-        setPlans(data.plans || OFFLINE_PLANS);
-        if (!subscriptionPrompt?.preselectPlanId) {
-          const featured = (data.plans || []).find((p) => p.isFeatured) || data.plans?.[0];
-          if (featured) setSelectedPlanId(featured.id);
-        }
-      })
-      .catch(() => {});
-  }, [isOpen, subscriptionPrompt?.preselectPlanId, subscriptionPrompt?.ratePerMinute, offlineMode]);
+    loadPaymentOptions();
+  }, [isOpen, subscriptionPrompt?.preselectPlanId, subscriptionPrompt?.ratePerMinute]);
 
   if (!isOpen) return null;
 
-  const finalRecharge = Number(customAmount || selectedAmount || 30);
+  const finalRecharge = Number(customAmount || selectedAmount || callRate);
   const estMinutes = callRate > 0 ? Math.floor(finalRecharge / callRate) : 0;
   const currentBalance = Number(user?.wallet_balance ?? subscriptionPrompt?.walletBalance ?? 0);
   const selectedPlan = plans.find((p) => p.id === selectedPlanId);
@@ -68,25 +85,13 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
     }
     setProcessing(true);
     try {
-      if (offlineMode) {
-        const nextBal = currentBalance + finalRecharge;
-        updateWalletBalance(nextBal);
-        notify(`₹${finalRecharge} added to Call Wallet (Demo Mode)!`, 'success');
-        const pendingCall = subscriptionPrompt?.pendingCall;
-        onClose();
-        if (pendingCall?.host) {
-          setTimeout(() => startCall(pendingCall.host, pendingCall.callType), 250);
-        }
-        return;
-      }
-
       const order = await apiFetch('/api/wallet/create-order', {
         method: 'POST',
         body: { amountInr: finalRecharge },
       });
       const verified = await apiFetch('/api/wallet/verify-payment', {
         method: 'POST',
-        body: { orderId: order.orderId, simulatePaymentMethod: paymentMethod },
+        body: { orderId: order.orderId, paymentMethod },
       });
       updateWalletBalance(verified.walletBalance);
       await refreshMe();
@@ -108,19 +113,13 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
     if (!selectedPlan) return;
     setProcessing(true);
     try {
-      if (offlineMode) {
-        activateOfflineSubscription(selectedPlan);
-        notify(`${selectedPlan.name} activated (Demo Mode)!`, 'success');
-        onClose();
-        return;
-      }
       const order = await apiFetch('/api/subscriptions/create-order', {
         method: 'POST',
         body: { planId: selectedPlan.id, autoRenewConsent: false },
       });
       const verified = await apiFetch('/api/subscriptions/verify-payment', {
         method: 'POST',
-        body: { orderId: order.orderId, simulatePaymentMethod: paymentMethod },
+        body: { orderId: order.orderId, paymentMethod },
       });
       await refreshMe();
       notify(verified.message || 'Subscription activated!', 'success');
@@ -148,7 +147,11 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
               {modalTab === 'wallet' ? `Add Money • ₹${callRate}/min` : 'Membership Plans'}
             </h3>
           </div>
-          <button onClick={onClose} className="rounded-full bg-purple-50 p-1.5 text-purple-700 hover:bg-purple-100">
+          <button
+            onClick={onClose}
+            aria-label="Close payment modal"
+            className="rounded-full bg-purple-50 p-1.5 text-purple-700 hover:bg-purple-100"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -171,9 +174,18 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
               modalTab === 'plans' ? 'cupid-btn-grad text-white shadow' : 'text-purple-700'
             }`}
           >
-            Plans (₹499)
+            Plans
           </button>
         </div>
+
+        {loadError && (
+          <div className="mx-5 mt-3 rounded-2xl bg-rose-50 border border-rose-200 p-3 flex items-center justify-between gap-2 text-xs text-rose-700">
+            <span className="flex items-center gap-1.5"><AlertCircle className="h-4 w-4 shrink-0" /> {loadError}</span>
+            <button onClick={loadPaymentOptions} className="inline-flex items-center gap-1 font-bold underline shrink-0">
+              <RefreshCw className="h-3 w-3" /> Retry
+            </button>
+          </div>
+        )}
 
         {modalTab === 'wallet' ? (
           <div className="p-5 space-y-4">
@@ -195,39 +207,41 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
               )}
             </div>
 
-            {/* Quick Recharge Packs */}
-            <div className="grid grid-cols-2 gap-2.5">
-              {packs.map((pack) => {
-                const active = !customAmount && selectedAmount === pack.amountInr;
-                return (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    onClick={() => {
-                      setCustomAmount('');
-                      setSelectedAmount(pack.amountInr);
-                    }}
-                    className={`rounded-2xl border p-3 text-left transition ${
-                      active
-                        ? 'border-purple-600 bg-purple-50 ring-2 ring-purple-200'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-lg font-extrabold text-[#1E1646]">{formatINR(pack.amountInr)}</span>
-                      <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[9px] font-extrabold text-purple-700">
-                        {pack.tag}
-                      </span>
-                    </div>
-                    <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
-                      {pack.minutes} min talk time
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            {loadingOptions && packs.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500">Loading recharge packs...</div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5">
+                {packs.map((pack) => {
+                  const active = !customAmount && selectedAmount === pack.amountInr;
+                  return (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      onClick={() => {
+                        setCustomAmount('');
+                        setSelectedAmount(pack.amountInr);
+                      }}
+                      className={`rounded-2xl border p-3 text-left transition ${
+                        active
+                          ? 'border-purple-600 bg-purple-50 ring-2 ring-purple-200'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-lg font-extrabold text-[#1E1646]">{formatINR(pack.amountInr)}</span>
+                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[9px] font-extrabold text-purple-700">
+                          {pack.tag}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                        {pack.minutes} min talk time
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-            {/* Custom amount */}
             <div>
               <input
                 type="number"
@@ -240,7 +254,6 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
               />
             </div>
 
-            {/* Payment Method */}
             <div className="flex justify-center gap-2">
               {[
                 { id: 'upi', label: 'UPI' },
@@ -264,8 +277,8 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
 
             <button
               onClick={handleWalletPay}
-              disabled={processing}
-              className="btn-primary w-full py-3.5 text-base rounded-2xl"
+              disabled={processing || loadingOptions}
+              className="btn-primary w-full py-3.5 text-base rounded-2xl disabled:opacity-60"
             >
               {processing
                 ? 'Adding Money...'
@@ -274,50 +287,60 @@ export default function SubscriptionModal({ isOpen, onClose, reason, message, on
 
             <div className="flex items-center justify-center gap-1.5 text-[11px] font-semibold text-emerald-700">
               <ShieldCheck className="h-4 w-4" />
-              <span>Unanswered calls charge ₹0 • {gatewayMode === 'razorpay_live' ? 'Razorpay Live' : 'HMAC Verified'}</span>
+              <span>
+                Unanswered calls charge ₹0 • {gatewayMode === 'razorpay_live' ? 'Razorpay Live' : 'Sandbox HMAC Verified'}
+              </span>
             </div>
           </div>
         ) : (
           <div className="p-5 space-y-4">
-            <div className="rounded-2xl bg-gradient-to-b from-[#3B0764] via-[#5B21B6] to-[#2E1065] p-5 text-white text-center">
-              <Sparkles className="mx-auto h-7 w-7 text-[#FDE047] mb-1" />
-              <div className="text-lg font-extrabold">{selectedPlan?.name || 'Premium Monthly Plan'}</div>
-              <div className="mt-1 text-4xl font-extrabold text-[#FDE047]">
-                {formatINR(selectedPlan?.priceInr ?? 499)}
-                <span className="text-sm font-semibold text-purple-200"> / {selectedPlan?.durationDays || 30}d</span>
-              </div>
-              <ul className="mt-4 space-y-1.5 text-left text-xs max-w-xs mx-auto">
-                {(selectedPlan?.features || []).slice(0, 4).map((f, i) => (
-                  <li key={i} className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-[#FDE047] shrink-0" />
-                    <span>{f}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            {loadingOptions && plans.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500">Loading plans...</div>
+            ) : !selectedPlan ? (
+              <div className="py-8 text-center text-xs text-slate-500">No active membership plans available right now.</div>
+            ) : (
+              <>
+                <div className="rounded-2xl bg-gradient-to-b from-[#3B0764] via-[#5B21B6] to-[#2E1065] p-5 text-white text-center">
+                  <Sparkles className="mx-auto h-7 w-7 text-[#FDE047] mb-1" />
+                  <div className="text-lg font-extrabold">{selectedPlan.name}</div>
+                  <div className="mt-1 text-4xl font-extrabold text-[#FDE047]">
+                    {formatINR(selectedPlan.priceInr)}
+                    <span className="text-sm font-semibold text-purple-200"> / {selectedPlan.durationDays}d</span>
+                  </div>
+                  <ul className="mt-4 space-y-1.5 text-left text-xs max-w-xs mx-auto">
+                    {(selectedPlan.features || []).slice(0, 4).map((f, i) => (
+                      <li key={i} className="flex items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4 text-[#FDE047] shrink-0" />
+                        <span>{f}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              {plans.map((p) => (
+                <div className="grid grid-cols-3 gap-2">
+                  {plans.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => setSelectedPlanId(p.id)}
+                      className={`rounded-xl border p-2 text-center ${
+                        selectedPlanId === p.id ? 'border-purple-600 bg-purple-50 text-purple-900' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="text-sm font-extrabold">{formatINR(p.priceInr)}</div>
+                      <div className="text-[10px]">{p.durationDays}d</div>
+                    </button>
+                  ))}
+                </div>
+
                 <button
-                  key={p.id}
-                  onClick={() => setSelectedPlanId(p.id)}
-                  className={`rounded-xl border p-2 text-center ${
-                    selectedPlanId === p.id ? 'border-purple-600 bg-purple-50 text-purple-900' : 'border-slate-200'
-                  }`}
+                  onClick={handlePlanPay}
+                  disabled={processing || !selectedPlan}
+                  className="btn-gold w-full py-3 rounded-2xl disabled:opacity-60"
                 >
-                  <div className="text-sm font-extrabold">{formatINR(p.priceInr)}</div>
-                  <div className="text-[10px]">{p.durationDays}d</div>
+                  {processing ? 'Activating...' : `Activate ${formatINR(selectedPlan.priceInr)} Plan`}
                 </button>
-              ))}
-            </div>
-
-            <button
-              onClick={handlePlanPay}
-              disabled={processing || !selectedPlan}
-              className="btn-gold w-full py-3 rounded-2xl"
-            >
-              {processing ? 'Activating...' : `Activate ${formatINR(selectedPlan?.priceInr ?? 499)} Plan`}
-            </button>
+              </>
+            )}
           </div>
         )}
       </div>

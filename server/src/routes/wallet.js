@@ -125,7 +125,8 @@ router.post('/create-order', authenticate, requireRole('male'), async (req, res)
 // POST /api/wallet/verify-payment — Backend HMAC verification + Atomic wallet credit
 router.post('/verify-payment', authenticate, requireRole('male'), async (req, res) => {
   try {
-    const { orderId, paymentId, signature, simulatePaymentMethod } = req.body || {};
+    const { orderId, paymentId, signature, paymentMethod, simulatePaymentMethod } = req.body || {};
+    const method = String(paymentMethod || simulatePaymentMethod || 'upi').slice(0, 32);
     if (!orderId) {
       return res.status(400).json({ error: 'orderId is required' });
     }
@@ -179,7 +180,7 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
          SET gateway_payment_id = $1, gateway_signature = $2, status = 'paid',
              payment_method = $3, verified_at = NOW()
          WHERE id = $4`,
-        [verifiedPaymentId, verifiedSignature, simulatePaymentMethod || 'upi', tx.id]
+        [verifiedPaymentId, verifiedSignature, method, tx.id]
       );
 
       const uUpd = await client.query(
@@ -196,7 +197,7 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
         [
           req.user.id,
           tx.total_credit_inr,
-          `Call Wallet recharge ₹${Number(tx.total_credit_inr).toFixed(0)} (${req.user.public_id}, ${(simulatePaymentMethod || 'upi').toUpperCase()})`,
+          `Call Wallet recharge ₹${Number(tx.total_credit_inr).toFixed(0)} (${req.user.public_id}, ${method.toUpperCase()})`,
         ]
       );
 

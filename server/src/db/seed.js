@@ -101,13 +101,13 @@ export async function seedDatabase() {
     }
   }
 
-  // 3. Seed default accounts if none exist
+  // 3. Seed default admin account if none exist
   const userCheck = await query('SELECT COUNT(*)::int AS cnt FROM users');
   if (userCheck.rows[0].cnt > 0) {
     return;
   }
 
-  const adminPass = await bcrypt.hash('Admin@123', 10);
+  const adminPass = await bcrypt.hash(process.env.INITIAL_ADMIN_PASSWORD || 'Admin@123', 10);
   const demoPass = await bcrypt.hash('Pass@123', 10);
   const secAns = await bcrypt.hash('mumbai', 10);
 
@@ -118,6 +118,15 @@ export async function seedDatabase() {
      VALUES ($1, 'superadmin', $2, 'admin', 'CupidConnect Super Admin', '1990-01-15', 'male', 'Mumbai', 'Platform operations administrator', 'Which city is your headquarters?', $3, 'active')`,
     [adminId, adminPass, secAns]
   );
+
+  // Only seed sample accounts/history when explicitly enabled or outside production
+  const shouldSeedDemo =
+    process.env.SEED_DEMO_DATA === 'true' ||
+    (process.env.NODE_ENV !== 'production' && process.env.SEED_DEMO_DATA !== 'false');
+  if (!shouldSeedDemo) {
+    console.log('[DB] Production mode: seeded settings, plans, and superadmin only (no dummy users/calls).');
+    return;
+  }
 
   // Male User 1 (no active subscription initially so user can immediately test auto-popup!)
   const male1PubId = await generatePublicId('male');

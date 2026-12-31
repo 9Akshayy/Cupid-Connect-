@@ -152,7 +152,8 @@ router.post('/create-order', authenticate, requireRole('male'), async (req, res)
 // POST /api/subscriptions/verify-payment — Backend HMAC verification + Atomic Activation + Ledger Entry
 router.post('/verify-payment', authenticate, requireRole('male'), async (req, res) => {
   try {
-    const { orderId, paymentId, signature, simulatePaymentMethod } = req.body || {};
+    const { orderId, paymentId, signature, paymentMethod, simulatePaymentMethod } = req.body || {};
+    const method = String(paymentMethod || simulatePaymentMethod || 'upi_verified').slice(0, 32);
     if (!orderId) {
       return res.status(400).json({ error: 'orderId is required' });
     }
@@ -245,7 +246,7 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
           verifiedPaymentId,
           verifiedSignature,
           createdSub.id,
-          JSON.stringify({ ...metadata, method: simulatePaymentMethod || 'upi_verified' }),
+          JSON.stringify({ ...metadata, method }),
           payment.id,
         ]
       );

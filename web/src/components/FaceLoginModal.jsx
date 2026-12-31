@@ -127,6 +127,7 @@ export default function FaceLoginModal({
             stopCamera();
             onClose();
           }}
+          aria-label="Close Face Login modal"
           className="absolute right-4 top-4 rounded-full bg-purple-50 p-1.5 text-purple-700 hover:bg-purple-100"
         >
           <X className="h-4 w-4" />
