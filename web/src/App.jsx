@@ -38,7 +38,7 @@ function PlatformRouter() {
 
   useEffect(() => {
     if (isNativeAndroid() && !getApiBaseUrl()) return;
-    apiFetch('/api/app/version?clientVersion=1.0.2', { noRetry: true })
+    apiFetch('/api/app/version?clientVersion=1.0.3', { noRetry: true })
       .then((d) => {
         if (d.updateAvailable || d.forceUpdate) setUpdateInfo(d);
       })
