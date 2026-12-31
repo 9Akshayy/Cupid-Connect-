@@ -81,12 +81,19 @@ export default function AuthPage() {
   const handleRegister = async (e) => {
     e.preventDefault();
     setErrorMsg('');
+    if (isNativeAndroid() && !getApiBaseUrl()) {
+      setShowServerConfig(true);
+      return setErrorMsg('Please enter and save your live HTTPS Render server URL above before registering.');
+    }
+    if (!/^[a-zA-Z0-9_.-]{3,40}$/.test(reg.username.trim())) {
+      return setErrorMsg('Username must be 3–40 characters using only letters, numbers, _, ., or - (no spaces or @).');
+    }
     if (!agreedTerms) return setErrorMsg('Please confirm you are 18+ and accept Terms & Privacy Policy.');
     if (reg.password !== reg.confirmPassword) return setErrorMsg('Passwords do not match.');
     setBusy(true);
     try {
       const fd = new FormData();
-      Object.entries(reg).forEach(([k, v]) => fd.append(k, String(v)));
+      Object.entries(reg).forEach(([k, v]) => fd.append(k, k === 'username' ? String(v).trim() : String(v)));
       if (photoFile) fd.append('photo', photoFile);
       await register(fd);
     } catch (err) {
@@ -321,13 +328,67 @@ export default function AuthPage() {
 
         {/* CREATE ACCOUNT */}
         {mode === 'register' && (
-          <div className="flex-1 overflow-y-auto px-5 py-5">
-            <div className="flex items-center gap-2 mb-4">
-              <button onClick={() => { setErrorMsg(''); setMode('login'); }} className="rounded-full p-1.5 hover:bg-purple-50 text-[#1E1646]">
-                <ChevronLeft className="h-5 w-5" />
-              </button>
-              <h2 className="text-xl font-extrabold text-[#1E1646]">Create Account</h2>
+          <div className="flex-1 overflow-y-auto px-5 pt-4 pb-10">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2">
+                <button onClick={() => { setErrorMsg(''); setMode('login'); }} className="rounded-full p-1.5 hover:bg-purple-50 text-[#1E1646]" aria-label="Back to login">
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <h2 className="text-xl font-extrabold text-[#1E1646]">Create Account</h2>
+              </div>
+              {isNativeAndroid() && (
+                <button
+                  type="button"
+                  onClick={() => setShowServerConfig(!showServerConfig)}
+                  className="rounded-full bg-purple-50 p-2 text-purple-700 hover:bg-purple-100"
+                  title="Server URL"
+                  aria-label="Configure server URL"
+                >
+                  <Settings className="h-4 w-4" />
+                </button>
+              )}
             </div>
+
+            {isNativeAndroid() && (showServerConfig || !getApiBaseUrl()) && (
+              <div className="mb-3 rounded-2xl bg-purple-50 border border-purple-200 p-3 space-y-2">
+                <div className="text-[11px] font-bold text-purple-800">Live Backend Server URL (HTTPS)</div>
+                <input
+                  className="input-field text-xs py-2"
+                  value={serverDraft}
+                  onChange={(e) => setServerDraft(e.target.value)}
+                  placeholder="https://your-service.onrender.com"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                />
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = String(serverDraft || '').trim();
+                      if (clean && import.meta.env.PROD && isNativeAndroid() && !/^https:\/\//i.test(clean)) {
+                        return notify('Release APK requires an HTTPS backend URL (https://...)', 'error');
+                      }
+                      setApiBaseUrl(clean);
+                      setShowServerConfig(false);
+                      setErrorMsg('');
+                      notify('Server URL saved!', 'success');
+                    }}
+                    className="btn-primary flex-1 py-1.5 text-xs rounded-xl"
+                  >
+                    Save URL
+                  </button>
+                  {getApiBaseUrl() && (
+                    <button
+                      type="button"
+                      onClick={() => setShowServerConfig(false)}
+                      className="btn-secondary py-1.5 text-xs rounded-xl"
+                    >
+                      Close
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {errorMsg && (
               <div className="mb-3 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700">
@@ -366,9 +427,12 @@ export default function AuthPage() {
                 <User className="absolute left-3.5 top-3 h-4 w-4 text-purple-500" />
                 <input className="input-field pl-10" required placeholder="Full Name" value={reg.fullName} onChange={(e) => setReg({ ...reg, fullName: e.target.value })} />
               </div>
-              <div className="relative">
-                <User className="absolute left-3.5 top-3 h-4 w-4 text-purple-500" />
-                <input className="input-field pl-10" required placeholder="Username" autoCapitalize="none" value={reg.username} onChange={(e) => setReg({ ...reg, username: e.target.value })} />
+              <div>
+                <div className="relative">
+                  <User className="absolute left-3.5 top-3 h-4 w-4 text-purple-500" />
+                  <input className="input-field pl-10" required placeholder="Username" autoCapitalize="none" autoCorrect="off" value={reg.username} onChange={(e) => { setReg({ ...reg, username: e.target.value }); setErrorMsg(''); }} />
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1 pl-1">Use letters, numbers, _, ., or - only (no spaces or @).</p>
               </div>
               <div className="relative">
                 <Lock className="absolute left-3.5 top-3 h-4 w-4 text-purple-500" />

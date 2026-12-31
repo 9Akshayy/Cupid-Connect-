@@ -1,7 +1,7 @@
 import React, { useEffect, useState, Suspense, lazy } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CallProvider, useCall } from './context/CallContext';
-import { apiFetch } from './lib/api';
+import { apiFetch, isNativeAndroid, getApiBaseUrl } from './lib/api';
 import ErrorBoundary from './components/ErrorBoundary';
 import AuthPage from './pages/AuthPage';
 import MaleApp from './apps/male/MaleApp';
@@ -37,7 +37,8 @@ function PlatformRouter() {
   }, [user?.id]);
 
   useEffect(() => {
-    apiFetch('/api/app/version?clientVersion=1.0.1', { noRetry: true })
+    if (isNativeAndroid() && !getApiBaseUrl()) return;
+    apiFetch('/api/app/version?clientVersion=1.0.2', { noRetry: true })
       .then((d) => {
         if (d.updateAvailable || d.forceUpdate) setUpdateInfo(d);
       })

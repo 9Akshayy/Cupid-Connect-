@@ -53,7 +53,7 @@ export async function apiFetch(path, options = {}) {
   }
 
   if (isNativeAndroid() && !path.startsWith('http') && !getApiBaseUrl()) {
-    const err = new Error('Please tap the Settings icon at top-right of Login to enter your live HTTPS server URL.');
+    const err = new Error('Server URL is not set yet. Enter your live HTTPS Render URL (https://...) in the box above and tap Save.');
     err.isNetworkError = true;
     throw err;
   }
