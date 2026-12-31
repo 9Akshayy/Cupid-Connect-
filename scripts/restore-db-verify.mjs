@@ -25,6 +25,8 @@ const ORDER = [
   'blocks',
   'audit_logs',
   'push_tokens',
+  'user_sessions',
+  'notifications',
 ];
 
 async function run() {

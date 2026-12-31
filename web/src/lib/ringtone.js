@@ -9,6 +9,7 @@
 let audioCtx = null;
 let ringInterval = null;
 let vibeInterval = null;
+let isVibrating = false;
 let titleInterval = null;
 let activeNotification = null;
 let originalTitle = typeof document !== 'undefined' ? document.title : 'CupidConnect';
@@ -70,6 +71,7 @@ export function startIncomingRing(callerName = 'Someone', callType = 'video') {
 
   if (typeof navigator !== 'undefined' && navigator.vibrate) {
     try {
+      isVibrating = true;
       navigator.vibrate([350, 200, 350]);
       vibeInterval = setInterval(() => {
         try { navigator.vibrate([350, 200, 350]); } catch {}
@@ -140,7 +142,8 @@ export function stopRinging() {
       document.title = originalTitle || 'CupidConnect';
     }
   }
-  if (typeof navigator !== 'undefined' && navigator.vibrate) {
+  if (isVibrating && typeof navigator !== 'undefined' && navigator.vibrate) {
+    isVibrating = false;
     try { navigator.vibrate(0); } catch {}
   }
   if (activeNotification) {

@@ -1,14 +1,39 @@
 import { query } from '../db/index.js';
 import { logger } from '../utils/logger.js';
 
+let livePushFn = null;
+export function attachNotificationBroadcaster(fn) {
+  livePushFn = fn;
+}
+
 /**
- * Service separation layer for incoming-call push notifications.
- * - Tracks device push tokens (`push_tokens` table)
- * - Dispatches real FCM legacy/HTTP push ONLY when FCM_SERVER_KEY is configured in env
- * - Honestly reports `pushConfigured: false` when OS push credentials aren't attached
+ * Centralised Notification Service
+ * - Stores persistent in-app notifications (read/unread, category, optional expiry)
+ * - Broadcasts real-time `notification:new` over WebSocket if connected
+ * - Dispatches real FCM push when FCM_SERVER_KEY is configured
  */
 export function isPushConfigured() {
   return Boolean(process.env.FCM_SERVER_KEY);
+}
+
+export async function createNotification({ userId, category = 'system', title, body, expiresHours = 720 }) {
+  try {
+    const expiresAt = expiresHours > 0 ? new Date(Date.now() + expiresHours * 3600_000).toISOString() : null;
+    const res = await query(
+      `INSERT INTO notifications (user_id, category, title, body, expires_at)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, user_id, category, title, body, is_read, expires_at, created_at`,
+      [Number(userId), category, String(title).slice(0, 140), String(body).slice(0, 500), expiresAt]
+    );
+    const notif = res.rows[0];
+    if (livePushFn && notif) {
+      livePushFn(Number(userId), { type: 'notification:new', notification: notif });
+    }
+    return notif;
+  } catch (err) {
+    logger.warn('notification_create_failed', { category, err: err?.message });
+    return null;
+  }
 }
 
 export async function dispatchIncomingCallPush({ receiverUserId, callerName, callerPublicId, callUuid, callType }) {

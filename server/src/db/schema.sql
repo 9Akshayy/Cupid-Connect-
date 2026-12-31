@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
   face_login_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   face_template_json TEXT,
   wallet_balance NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
+  allow_calls BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
 ALTER TABLE users ADD COLUMN IF NOT EXISTS face_login_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS face_template_json TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS wallet_balance NUMERIC(12, 2) NOT NULL DEFAULT 0.00;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS allow_calls BOOLEAN NOT NULL DEFAULT TRUE;
 
 -- 2. Female Host Profile & Verification Extension
 CREATE TABLE IF NOT EXISTS female_profiles (
@@ -271,3 +273,30 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
+
+-- 13. Active Multi-Device Sessions (Supports view & revoke other devices)
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id SERIAL PRIMARY KEY,
+  session_id VARCHAR(64) UNIQUE NOT NULL,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_label VARCHAR(120) DEFAULT 'Web / Mobile Device',
+  ip_address VARCHAR(64) DEFAULT '',
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id, revoked_at);
+
+-- 14. Centralised User Notifications (Missed calls, profile, security, announcements)
+CREATE TABLE IF NOT EXISTS notifications (
+  id SERIAL PRIMARY KEY,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category VARCHAR(24) NOT NULL DEFAULT 'system'
+    CHECK (category IN ('missed_call', 'call', 'profile', 'security', 'payout', 'system')),
+  title VARCHAR(140) NOT NULL,
+  body TEXT NOT NULL,
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC);

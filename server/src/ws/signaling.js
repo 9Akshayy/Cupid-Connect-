@@ -4,7 +4,7 @@ import { WebSocketServer } from 'ws';
 import { config } from '../config.js';
 import { query, withTransaction } from '../db/index.js';
 import { formatSeconds, getSetting } from '../utils/helpers.js';
-import { dispatchIncomingCallPush } from '../services/notifications.js';
+import { dispatchIncomingCallPush, attachNotificationBroadcaster, createNotification } from '../services/notifications.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -128,6 +128,7 @@ export function attachSignalingServer(httpServer, app) {
   }
 
   app.set('broadcastPresence', broadcastPresence);
+  attachNotificationBroadcaster(sendToUser);
   app.set('isUserInCall', (userId) => userActiveCall.has(Number(userId)) || initiatingUsers.has(Number(userId)));
   app.set('isUserSocketOnline', (userId) => Boolean(socketsByUser.get(Number(userId))?.size));
   app.set('getConnectedSocketCount', () => {
@@ -258,6 +259,22 @@ export function attachSignalingServer(httpServer, app) {
 
     sendToUser(call.maleUserId, { ...summary, femaleEarnedInr: undefined });
     sendToUser(call.femaleUserId, { ...summary, walletBalance: undefined, chargedInr: undefined });
+
+    if (finalStatus === 'missed') {
+      createNotification({
+        userId: call.receiverId,
+        category: 'missed_call',
+        title: `Missed ${call.callType} call`,
+        body: `You missed an incoming ${call.callType} call. Open Call History to call back.`,
+      });
+    } else if (finalStatus === 'rejected') {
+      createNotification({
+        userId: call.initiatorId,
+        category: 'call',
+        title: `Call Declined`,
+        body: `Your ${call.callType} call was declined. ₹0 was charged.`,
+      });
+    }
   }
 
   function startBillingTicker(call) {
@@ -456,10 +473,14 @@ export function attachSignalingServer(httpServer, app) {
                 sendToUser(user.id, { type: 'call:error', error: 'Your host profile must be approved before calling.' });
                 return;
               }
-              const mRes = await query(`SELECT id, public_id, full_name, photo_url, city, status, wallet_balance FROM users WHERE id = $1 AND role = 'male'`, [targetUserId]);
+              const mRes = await query(`SELECT id, public_id, full_name, photo_url, city, status, wallet_balance, allow_calls FROM users WHERE id = $1 AND role = 'male'`, [targetUserId]);
               const male = mRes.rows[0];
               if (!male || male.status !== 'active') {
                 sendToUser(user.id, { type: 'call:error', error: 'This user is currently unavailable.' });
+                return;
+              }
+              if (male.allow_calls === false) {
+                sendToUser(user.id, { type: 'call:error', error: `${male.full_name} has paused incoming calls.` });
                 return;
               }
               const priorRes = await query(`SELECT 1 FROM call_sessions WHERE male_user_id = $1 AND female_user_id = $2 LIMIT 1`, [male.id, user.id]);

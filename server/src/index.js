@@ -19,6 +19,9 @@ import walletRoutes from './routes/wallet.js';
 import callRoutes from './routes/calls.js';
 import femaleRoutes from './routes/female.js';
 import adminRoutes from './routes/admin.js';
+import notificationRoutes from './routes/notifications.js';
+import { getSetting } from './utils/helpers.js';
+import { query } from './db/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -109,6 +112,39 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// App Version & Compatibility Check
+app.get('/api/app/version', async (req, res) => {
+  try {
+    const client = String(req.query.clientVersion || '1.0.1').trim();
+    const minSupported = await getSetting('min_supported_app_version', '1.0.0', query);
+    const latest = await getSetting('latest_app_version', '1.0.1', query);
+    const cmp = (a, b) => {
+      const pa = a.split('.').map(Number);
+      const pb = b.split('.').map(Number);
+      for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+      }
+      return 0;
+    };
+    const forceUpdate = cmp(client, minSupported) < 0;
+    const updateAvailable = cmp(client, latest) < 0;
+    res.json({
+      clientVersion: client,
+      minSupportedVersion: minSupported,
+      latestVersion: latest,
+      updateAvailable,
+      forceUpdate,
+      message: forceUpdate
+        ? `Please update CupidConnect to v${latest} to continue using calling features.`
+        : updateAvailable
+        ? `CupidConnect v${latest} is available with the latest improvements.`
+        : 'You are using the latest version.',
+    });
+  } catch {
+    res.json({ minSupportedVersion: '1.0.0', latestVersion: '1.0.1', updateAvailable: false, forceUpdate: false });
+  }
+});
+
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/profiles', profileRoutes);
@@ -117,6 +153,7 @@ app.use('/api/wallet', walletRoutes);
 app.use('/api/calls', callRoutes);
 app.use('/api/female', femaleRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 // Serve built frontend in production if present
 const webDist = path.resolve(__dirname, '../../web/dist');

@@ -5,10 +5,11 @@ import path from 'path';
 import fs from 'fs';
 import { z } from 'zod';
 import { query, generatePublicId, withTransaction } from '../db/index.js';
-import { authenticate, signToken } from '../middleware/auth.js';
+import { authenticate, signToken, createUserSession } from '../middleware/auth.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
 import { calculateAge, isAdult, getActiveSubscription, getSetting } from '../utils/helpers.js';
 import { logAudit } from '../utils/audit.js';
+import { createNotification } from '../services/notifications.js';
 import { config } from '../config.js';
 
 const router = express.Router();
@@ -142,7 +143,8 @@ router.post('/register', authLimiter, upload.single('photo'), async (req, res) =
       return created;
     });
 
-    const token = signToken(user);
+    const sessionId = await createUserSession(user.id, req);
+    const token = signToken(user, sessionId);
     logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.register', targetType: 'user', targetId: user.public_id, metadata: { gender: data.gender, city: data.city }, req });
     return res.status(201).json({
       token,
@@ -190,11 +192,28 @@ router.post('/login', authLimiter, async (req, res) => {
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) {
       logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.login_failed', targetType: 'user', targetId: user.public_id, req });
+      // Non-locking fraud/suspicious-login alert after 5 failed attempts in 15 min
+      try {
+        const failCnt = await query(
+          `SELECT COUNT(*)::int AS cnt FROM audit_logs
+           WHERE action = 'auth.login_failed' AND target_id = $1 AND created_at > NOW() - INTERVAL '15 minutes'`,
+          [user.public_id]
+        );
+        if ((failCnt.rows[0]?.cnt || 0) >= 4) {
+          createNotification({
+            userId: user.id,
+            category: 'security',
+            title: 'Suspicious Sign-In Attempts',
+            body: 'Multiple incorrect password attempts were detected on your account. Change your password if this was not you.',
+          });
+        }
+      } catch {}
       return res.status(401).json({ error: 'Invalid User ID / Username or password' });
     }
     logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.login', targetType: 'user', targetId: user.public_id, req });
 
-    const token = signToken(user);
+    const sessionId = await createUserSession(user.id, req);
+    const token = signToken(user, sessionId);
     const safeUser = {
       id: user.id,
       public_id: user.public_id,
@@ -210,6 +229,7 @@ router.post('/login', authLimiter, async (req, res) => {
       status: user.status,
       face_login_enabled: Boolean(user.face_login_enabled),
       wallet_balance: Number(user.wallet_balance || 0),
+      allow_calls: user.allow_calls !== false,
       created_at: user.created_at,
     };
 
@@ -280,6 +300,14 @@ router.post('/forgot-password/reset', recoveryLimiter, async (req, res) => {
     }
     const newHash = await bcrypt.hash(String(newPassword), 10);
     await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [newHash, user.id]);
+    // Revoke all old active sessions on password reset
+    await query('UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [user.id]);
+    createNotification({
+      userId: user.id,
+      category: 'security',
+      title: 'Password Changed',
+      body: 'Your password was reset successfully and other active sessions were signed out.',
+    });
     logAudit({ actorUserId: user.id, actorRole: 'user', action: 'auth.password_reset', targetType: 'user', targetId: user.id, req });
     return res.json({ message: 'Password updated successfully. You can now log in.' });
   } catch (err) {
@@ -378,7 +406,8 @@ router.post('/face/login', authLimiter, async (req, res) => {
       });
     }
 
-    const token = signToken(bestUser);
+    const sessionId = await createUserSession(bestUser.id, req);
+    const token = signToken(bestUser, sessionId);
     const safeUser = {
       id: bestUser.id,
       public_id: bestUser.public_id,
@@ -394,6 +423,7 @@ router.post('/face/login', authLimiter, async (req, res) => {
       status: bestUser.status,
       face_login_enabled: true,
       wallet_balance: Number(bestUser.wallet_balance || 0),
+      allow_calls: bestUser.allow_calls !== false,
       created_at: bestUser.created_at,
     };
 
@@ -432,6 +462,7 @@ router.get('/me', authenticate, async (req, res) => {
       age: calculateAge(req.user.date_of_birth),
       face_login_enabled: Boolean(faceRow.rows[0]?.face_login_enabled),
       wallet_balance: Number(req.user.wallet_balance || 0),
+      allow_calls: req.user.allow_calls !== false,
     },
     femaleProfile,
     subscription,
@@ -506,6 +537,61 @@ router.delete('/push-token', authenticate, async (req, res) => {
     await query('DELETE FROM push_tokens WHERE user_id = $1 AND token = $2', [req.user.id, token]);
   }
   res.json({ removed: true });
+});
+
+// Multi-Device Active Sessions
+router.get('/sessions', authenticate, async (req, res) => {
+  const list = await query(
+    `SELECT session_id, device_label, ip_address, last_seen_at, created_at
+     FROM user_sessions
+     WHERE user_id = $1 AND revoked_at IS NULL
+     ORDER BY last_seen_at DESC
+     LIMIT 20`,
+    [req.user.id]
+  );
+  res.json({
+    sessions: list.rows.map((s) => ({
+      sessionId: s.session_id,
+      deviceLabel: s.device_label,
+      ipAddress: s.ip_address,
+      lastSeenAt: s.last_seen_at,
+      createdAt: s.created_at,
+      isCurrent: Boolean(req.sessionId && s.session_id === req.sessionId),
+    })),
+  });
+});
+
+router.post('/sessions/revoke-others', authenticate, async (req, res) => {
+  if (req.sessionId) {
+    await query(
+      `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND session_id != $2 AND revoked_at IS NULL`,
+      [req.user.id, req.sessionId]
+    );
+  } else {
+    await query(
+      `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+      [req.user.id]
+    );
+  }
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'auth.sessions_revoked_others', targetType: 'user', targetId: req.user.public_id, req });
+  res.json({ message: 'All other devices have been signed out.' });
+});
+
+router.delete('/sessions/:sessionId', authenticate, async (req, res) => {
+  const sid = String(req.params.sessionId || '').trim();
+  const upd = await query(
+    `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND session_id = $2 AND revoked_at IS NULL RETURNING session_id`,
+    [req.user.id, sid]
+  );
+  if (!upd.rows[0]) return res.status(404).json({ error: 'Active session not found' });
+  res.json({ message: 'Device signed out.' });
+});
+
+// Call Privacy Toggle (allows male users to pause incoming callbacks)
+router.put('/privacy', authenticate, async (req, res) => {
+  const allowCalls = Boolean(req.body?.allowCalls);
+  await query(`UPDATE users SET allow_calls = $1, updated_at = NOW() WHERE id = $2`, [allowCalls, req.user.id]);
+  res.json({ allowCalls, message: allowCalls ? 'Incoming calls enabled.' : 'Incoming calls paused.' });
 });
 
 export default router;

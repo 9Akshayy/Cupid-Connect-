@@ -4,7 +4,7 @@ import { query, withTransaction, generatePublicId } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { calculateAge, formatSeconds } from '../utils/helpers.js';
 import { logAudit } from '../utils/audit.js';
-import { isPushConfigured } from '../services/notifications.js';
+import { isPushConfigured, createNotification } from '../services/notifications.js';
 import { config, hasTurnRelay } from '../config.js';
 import { getDbMode } from '../db/index.js';
 
@@ -264,6 +264,21 @@ router.put('/females/:id', async (req, res) => {
   if (isOnline !== undefined) {
     req.app.get('broadcastPresence')?.(userId, Boolean(isOnline));
   }
+  if (approvalStatus === 'approved') {
+    createNotification({
+      userId,
+      category: 'profile',
+      title: 'Host Profile Approved!',
+      body: 'Your identity has been verified. You can now toggle Online and accept paid live calls.',
+    });
+  } else if (approvalStatus === 'rejected') {
+    createNotification({
+      userId,
+      category: 'profile',
+      title: 'Verification Needs Attention',
+      body: 'Your host application was not approved. Contact support for details.',
+    });
+  }
   logAudit({ actorUserId: req.user.id, actorRole: 'admin', action: 'admin.female_updated', targetType: 'female_host', targetId: userId, metadata: { approvalStatus, idVerified, ratePerMinute, isOnline }, req });
   res.json({ message: 'Female host profile updated' });
 });
@@ -489,6 +504,17 @@ router.put('/withdrawals/:id', async (req, res) => {
     });
 
     res.json({ message: `Withdrawal #${wid} updated (${action})` });
+    try {
+      const wRow = await query('SELECT female_user_id, amount_inr FROM withdrawals WHERE id = $1', [wid]);
+      if (wRow.rows[0]) {
+        createNotification({
+          userId: wRow.rows[0].female_user_id,
+          category: 'payout',
+          title: `Withdrawal ${action === 'pay' ? 'Paid' : action === 'reject' ? 'Rejected' : 'Approved'}`,
+          body: `Your withdrawal request #${wid} (₹${Number(wRow.rows[0].amount_inr).toFixed(0)}) was ${action === 'pay' ? 'paid out' : action === 'reject' ? 'rejected and refunded to your balance' : 'approved for payout'}.`,
+        });
+      }
+    } catch {}
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

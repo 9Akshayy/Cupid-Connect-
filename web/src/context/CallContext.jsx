@@ -31,6 +31,7 @@ export function CallProvider({ children }) {
   const [wsConnected, setWsConnected] = useState(false);
   const [callState, setCallState] = useState(null);
   const [lastCallEndedAt, setLastCallEndedAt] = useState(0);
+  const [notifBump, setNotifBump] = useState(0);
   const [qualityInfo, setQualityInfo] = useState({ label: '', tier: 'good', rttMs: null, lossPct: 0, jitterMs: 0 });
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
@@ -436,6 +437,12 @@ export function CallProvider({ children }) {
           return;
         }
 
+        if (msg.type === 'notification:new') {
+          setNotifBump((n) => n + 1);
+          if (msg.notification?.title) notify(msg.notification.title, 'info');
+          return;
+        }
+
         if (msg.type === 'call:subscription_required') {
           initiatingRef.current = false;
           stopRinging();
@@ -836,6 +843,7 @@ export function CallProvider({ children }) {
         qualityInfo,
         callState,
         lastCallEndedAt,
+        notifBump,
         localStream,
         remoteStream,
         micMuted,

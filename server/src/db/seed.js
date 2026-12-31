@@ -13,6 +13,8 @@ export async function seedDatabase() {
     ['business_model_mode', 'hybrid_sustainable', 'Economics mode: subscription_only or hybrid_sustainable (with fair-usage monitoring & host payout pool)'],
     ['max_single_call_minutes', '60', 'Safety cap per single call session in minutes'],
     ['call_ring_timeout_seconds', '45', 'Seconds before an unanswered incoming call automatically expires as missed'],
+    ['min_supported_app_version', '1.0.0', 'Minimum supported mobile app version'],
+    ['latest_app_version', '1.0.1', 'Latest released mobile app version'],
   ];
 
   for (const [key, value, description] of defaultSettings) {

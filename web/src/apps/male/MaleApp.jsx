@@ -29,6 +29,8 @@ import { useCall } from '../../context/CallContext';
 import { apiFetch, formatINR, formatShortDate, formatDateTime } from '../../lib/api';
 import { CupidMark } from '../../components/CupidLogo';
 import FaceLoginModal from '../../components/FaceLoginModal';
+import NotificationsButton from '../../components/NotificationsButton';
+import ActiveSessionsCard from '../../components/ActiveSessionsCard';
 
 function PortraitProfileCard({ profile, onVideo, onAudio, onOpenDetail }) {
   return (
@@ -96,7 +98,7 @@ function PortraitProfileCard({ profile, onVideo, onAudio, onOpenDetail }) {
 
 export default function MaleApp() {
   const { user, subscription, logout, refreshMe, notify, disableFaceLogin } = useAuth();
-  const { startCall, presenceMap, setSubscriptionPrompt, wsConnected, lastCallEndedAt } = useCall();
+  const { startCall, presenceMap, setSubscriptionPrompt, wsConnected, lastCallEndedAt, notifBump } = useCall();
   const [showFaceEnroll, setShowFaceEnroll] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState(null);
 
@@ -377,14 +379,17 @@ export default function MaleApp() {
                 </div>
               </div>
             </div>
-            <button onClick={() => setTab('profile')} aria-label="Open Profile" className="shrink-0">
-              <img
-                src={user?.photo_url || '/avatars/male_1.jpg'}
-                onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/avatars/male_1.jpg'; }}
-                alt={user?.full_name}
-                className="h-10 w-10 rounded-full object-cover object-top border-2 border-white shadow"
-              />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <NotificationsButton light liveBump={notifBump} />
+              <button onClick={() => setTab('profile')} aria-label="Open Profile" className="shrink-0">
+                <img
+                  src={user?.photo_url || '/avatars/male_1.jpg'}
+                  onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/avatars/male_1.jpg'; }}
+                  alt={user?.full_name}
+                  className="h-10 w-10 rounded-full object-cover object-top border-2 border-white shadow"
+                />
+              </button>
+            </div>
           </div>
 
           <div className="mt-4">
@@ -779,6 +784,33 @@ export default function MaleApp() {
                   </div>
                 </div>
 
+                {/* Call Privacy Toggle */}
+                <div className="mt-2.5 rounded-2xl bg-[#F8F5FF] border border-purple-100 p-3 flex items-center justify-between text-left">
+                  <div>
+                    <div className="text-xs font-extrabold text-[#1E1646]">Allow Incoming Callbacks</div>
+                    <div className="text-[10px] text-slate-500">
+                      {user?.allow_calls === false ? 'Paused — hosts cannot call you' : 'Enabled — hosts can call you back'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Toggle incoming callbacks"
+                    onClick={async () => {
+                      try {
+                        const next = user?.allow_calls === false;
+                        const res = await apiFetch('/api/auth/privacy', { method: 'PUT', body: { allowCalls: next } });
+                        await refreshMe();
+                        notify(res.message, 'info');
+                      } catch (err) {
+                        notify(err.message || 'Could not update privacy setting.', 'error');
+                      }
+                    }}
+                    className={`relative h-6 w-11 rounded-full transition ${user?.allow_calls === false ? 'bg-slate-300' : 'bg-purple-600'}`}
+                  >
+                    <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition ${user?.allow_calls === false ? 'left-0.5' : 'left-5'}`} />
+                  </button>
+                </div>
+
                 <button onClick={logout} className="btn-secondary mt-4 w-full rounded-2xl">
                   <LogOut className="h-4 w-4" /> Sign Out
                 </button>
@@ -812,6 +844,8 @@ export default function MaleApp() {
                   {savingProfile ? 'Saving...' : 'Save Changes'}
                 </button>
               </form>
+
+              <ActiveSessionsCard />
 
               {blockedUsers.length > 0 && (
                 <div className="cupid-card rounded-3xl p-5 space-y-2.5">

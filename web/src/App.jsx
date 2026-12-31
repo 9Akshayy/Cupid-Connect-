@@ -1,6 +1,7 @@
-import React, { useEffect, Suspense, lazy } from 'react';
+import React, { useEffect, useState, Suspense, lazy } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { CallProvider, useCall } from './context/CallContext';
+import { apiFetch } from './lib/api';
 import ErrorBoundary from './components/ErrorBoundary';
 import AuthPage from './pages/AuthPage';
 import MaleApp from './apps/male/MaleApp';
@@ -29,10 +30,19 @@ function LoadingFallback() {
 function PlatformRouter() {
   const { user, loading, pendingFaceSetup, setPendingFaceSetup } = useAuth();
   const { subscriptionPrompt, setSubscriptionPrompt } = useCall();
+  const [updateInfo, setUpdateInfo] = useState(null);
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [user?.id]);
+
+  useEffect(() => {
+    apiFetch('/api/app/version?clientVersion=1.0.1', { noRetry: true })
+      .then((d) => {
+        if (d.updateAvailable || d.forceUpdate) setUpdateInfo(d);
+      })
+      .catch(() => {});
+  }, []);
 
   if (loading) {
     return <LoadingFallback />;
@@ -44,6 +54,11 @@ function PlatformRouter() {
 
   return (
     <Suspense fallback={<LoadingFallback />}>
+      {updateInfo && (
+        <div className={`w-full px-4 py-2 text-center text-xs font-bold ${updateInfo.forceUpdate ? 'bg-rose-600 text-white' : 'bg-amber-400 text-[#2E1065]'}`}>
+          {updateInfo.message}
+        </div>
+      )}
       {user.role === 'male' && <MaleApp />}
       {user.role === 'female' && <FemaleApp />}
       {user.role === 'admin' && <AdminApp />}

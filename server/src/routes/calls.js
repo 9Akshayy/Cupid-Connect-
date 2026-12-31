@@ -47,10 +47,13 @@ router.post('/preflight', authenticate, requireRole('male', 'female'), async (re
       if (!fp || fp.approval_status !== 'approved' || !fp.id_verified) {
         return res.json({ allowed: false, reason: 'HOST_UNAPPROVED', message: 'Your host profile must be approved before calling.' });
       }
-      const maleRes = await query(`SELECT id, public_id, full_name, photo_url, status, wallet_balance FROM users WHERE id = $1 AND role = 'male'`, [targetUserId]);
+      const maleRes = await query(`SELECT id, public_id, full_name, photo_url, status, wallet_balance, allow_calls FROM users WHERE id = $1 AND role = 'male'`, [targetUserId]);
       const male = maleRes.rows[0];
       if (!male || male.status !== 'active') {
         return res.json({ allowed: false, reason: 'USER_UNAVAILABLE', message: 'This user is currently unavailable.' });
+      }
+      if (male.allow_calls === false) {
+        return res.json({ allowed: false, reason: 'CALLS_PAUSED', message: `${male.full_name} has paused incoming calls.` });
       }
       const priorRes = await query(
         `SELECT 1 FROM call_sessions WHERE male_user_id = $1 AND female_user_id = $2 LIMIT 1`,

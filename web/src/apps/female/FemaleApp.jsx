@@ -29,10 +29,12 @@ import { apiFetch, formatINR, formatDateTime } from '../../lib/api';
 import { requestNotificationPermissionQuietly, unlockRingAudio } from '../../lib/ringtone';
 import { CupidMark } from '../../components/CupidLogo';
 import FaceLoginModal from '../../components/FaceLoginModal';
+import NotificationsButton from '../../components/NotificationsButton';
+import ActiveSessionsCard from '../../components/ActiveSessionsCard';
 
 export default function FemaleApp() {
   const { user, logout, refreshMe, notify, disableFaceLogin } = useAuth();
-  const { lastCallEndedAt, startCall } = useCall();
+  const { lastCallEndedAt, startCall, notifBump } = useCall();
   const [showFaceEnroll, setShowFaceEnroll] = useState(false);
   const [tab, setTab] = useState('home'); // home | incoming | earnings | withdrawals | profile
   const [dash, setDash] = useState(null);
@@ -261,13 +263,16 @@ export default function FemaleApp() {
               <CupidMark size={30} />
               <span>{tab === 'earnings' ? 'Earnings History' : tab === 'withdrawals' ? 'Withdrawals' : tab === 'incoming' ? 'Call History' : 'My Dashboard'}</span>
             </div>
-            <button
-              onClick={() => setTab('profile')}
-              aria-label="Open Host Profile Settings"
-              className="rounded-full bg-purple-50 p-2 text-purple-700 hover:bg-purple-100"
-            >
-              <Settings className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-2">
+              <NotificationsButton liveBump={notifBump} />
+              <button
+                onClick={() => setTab('profile')}
+                aria-label="Open Host Profile Settings"
+                className="rounded-full bg-purple-50 p-2 text-purple-700 hover:bg-purple-100"
+              >
+                <Settings className="h-5 w-5" />
+              </button>
+            </div>
           </div>
         </header>
 
@@ -670,6 +675,8 @@ export default function FemaleApp() {
                   <Trash2 className="h-3.5 w-3.5" /> Delete Account
                 </button>
               </form>
+
+              <ActiveSessionsCard />
 
               {blockedUsers.length > 0 && (
                 <div className="cupid-card rounded-3xl p-5 space-y-2.5">
