@@ -19,6 +19,7 @@ web/android/keystore.properties
 *.jks
 *.keystore
 *.apk
+*.aab
 
 # Logs & OS files
 *.log
