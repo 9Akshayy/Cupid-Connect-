@@ -4,7 +4,7 @@ import { query, withTransaction, generatePublicId } from '../db/index.js';
 import { authenticate, requireRole } from '../middleware/auth.js';
 import { calculateAge, formatSeconds } from '../utils/helpers.js';
 import { logAudit } from '../utils/audit.js';
-import { isPushConfigured, createNotification } from '../services/notifications.js';
+import { isPushConfigured, createNotification, broadcastAnnouncement } from '../services/notifications.js';
 import { config, hasTurnRelay } from '../config.js';
 import { getDbMode } from '../db/index.js';
 
@@ -441,6 +441,7 @@ router.put('/calls/:id/dispute', async (req, res) => {
   const disputeStatus = allowed.includes(req.body?.disputeStatus) ? req.body.disputeStatus : 'resolved';
   const upd = await query('UPDATE call_sessions SET dispute_status = $1 WHERE id = $2 RETURNING id', [disputeStatus, callId]);
   if (!upd.rows[0]) return res.status(404).json({ error: 'Call session not found' });
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'admin.dispute_updated', targetType: 'call', targetId: callId, metadata: { disputeStatus }, req });
   res.json({ message: 'Dispute status updated' });
 });
 
@@ -503,6 +504,7 @@ router.put('/withdrawals/:id', async (req, res) => {
       }
     });
 
+    logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: `admin.withdrawal_${action}`, targetType: 'withdrawal', targetId: wid, metadata: { transactionRef: transactionRef || '' }, req });
     res.json({ message: `Withdrawal #${wid} updated (${action})` });
     try {
       const wRow = await query('SELECT female_user_id, amount_inr FROM withdrawals WHERE id = $1', [wid]);
@@ -579,6 +581,7 @@ router.put('/reports/:id', async (req, res) => {
   const status = allowed.includes(req.body?.status) ? req.body.status : 'resolved';
   const upd = await query('UPDATE reports SET status = $1 WHERE id = $2 RETURNING id', [status, Number(req.params.id)]);
   if (!upd.rows[0]) return res.status(404).json({ error: 'Report not found' });
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'admin.report_updated', targetType: 'report', targetId: req.params.id, metadata: { status }, req });
   res.json({ message: `Report marked ${status}` });
 });
 
@@ -632,7 +635,21 @@ router.put('/settings', async (req, res) => {
       [String(value), key]
     );
   }
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'admin.settings_updated', targetType: 'settings', targetId: Object.keys(updates).join(',').slice(0, 60), req });
   res.json({ message: 'Platform settings saved successfully' });
+});
+
+// POST /api/admin/announcements — Broadcast system announcement to active users
+router.post('/announcements', async (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  const body = String(req.body?.body || '').trim();
+  const targetRole = ['all', 'male', 'female'].includes(req.body?.targetRole) ? req.body.targetRole : 'all';
+  if (!title || title.length < 3 || !body || body.length < 5) {
+    return res.status(400).json({ error: 'Announcement title and message are required.' });
+  }
+  const delivered = await broadcastAnnouncement({ title, body, targetRole });
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'admin.announcement_sent', targetType: 'announcement', targetId: targetRole, metadata: { delivered, title: title.slice(0, 60) }, req });
+  res.status(201).json({ delivered, message: `Announcement sent to ${delivered} active user(s).` });
 });
 
 export default router;

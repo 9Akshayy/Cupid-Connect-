@@ -7,6 +7,14 @@ import { config } from '../config.js';
 
 const router = express.Router();
 
+function safeEqualHex(a, b) {
+  if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
 const WALLET_PACKS = [
   { id: 'pack_90', amountInr: 90, bonusInr: 0, label: '3 Minutes Talk', tag: 'Quick Trial' },
   { id: 'pack_300', amountInr: 300, bonusInr: 0, label: '10 Minutes Talk', tag: 'Popular' },
@@ -146,6 +154,9 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
         walletBalance: Number(uRes.rows[0]?.wallet_balance || 0),
       });
     }
+    if (tx.status === 'refunded') {
+      return res.status(409).json({ error: 'This payment order was refunded and cannot be re-verified.' });
+    }
 
     let verifiedPaymentId = paymentId;
     let verifiedSignature = signature;
@@ -158,8 +169,8 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
         .createHmac('sha256', config.razorpayKeySecret)
         .update(`${orderId}|${paymentId}`)
         .digest('hex');
-      if (expected !== signature) {
-        await query(`UPDATE wallet_transactions SET status = 'failed' WHERE id = $1`, [tx.id]);
+      if (!safeEqualHex(expected, signature)) {
+        await query(`UPDATE wallet_transactions SET status = 'failed' WHERE id = $1 AND status = 'created'`, [tx.id]);
         return res.status(400).json({ error: 'Payment signature mismatch' });
       }
     } else {
@@ -168,20 +179,26 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
         .createHmac('sha256', config.jwtSecret)
         .update(`${orderId}|${verifiedPaymentId}`)
         .digest('hex');
-      if (signature && signature !== expected) {
+      if (signature && !safeEqualHex(expected, signature)) {
         return res.status(400).json({ error: 'Sandbox signature mismatch' });
       }
       verifiedSignature = expected;
     }
 
-    const newBalance = await withTransaction(async (client) => {
-      await client.query(
+    const result = await withTransaction(async (client) => {
+      // Atomic idempotency guard: prevents double-crediting under concurrent verify calls
+      const locked = await client.query(
         `UPDATE wallet_transactions
          SET gateway_payment_id = $1, gateway_signature = $2, status = 'paid',
              payment_method = $3, verified_at = NOW()
-         WHERE id = $4`,
+         WHERE id = $4 AND status NOT IN ('paid', 'refunded')
+         RETURNING id`,
         [verifiedPaymentId, verifiedSignature, method, tx.id]
       );
+      if (!locked.rows[0]) {
+        const cur = await client.query('SELECT wallet_balance FROM users WHERE id = $1', [req.user.id]);
+        return { duplicate: true, balance: Number(cur.rows[0]?.wallet_balance || 0) };
+      }
 
       const uUpd = await client.query(
         `UPDATE users
@@ -201,8 +218,16 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
         ]
       );
 
-      return Number(uUpd.rows[0].wallet_balance);
+      return { duplicate: false, balance: Number(uUpd.rows[0].wallet_balance) };
     });
+
+    if (result.duplicate) {
+      return res.json({
+        message: 'Wallet already recharged',
+        walletBalance: Number(result.balance.toFixed(2)),
+      });
+    }
+    const newBalance = result.balance;
 
     res.json({
       message: `₹${Number(tx.total_credit_inr).toLocaleString('en-IN')} added to your Call Wallet!`,
@@ -213,6 +238,17 @@ router.post('/verify-payment', authenticate, requireRole('male'), async (req, re
     console.error('Wallet verify-payment error:', err);
     res.status(500).json({ error: err.message || 'Could not verify wallet payment' });
   }
+});
+
+// POST /api/wallet/mark-failed — Records a cancelled or gateway-failed order honestly
+router.post('/mark-failed', authenticate, requireRole('male'), async (req, res) => {
+  const orderId = String(req.body?.orderId || '').trim();
+  if (!orderId) return res.status(400).json({ error: 'orderId is required' });
+  const upd = await query(
+    `UPDATE wallet_transactions SET status = 'failed' WHERE order_id = $1 AND user_id = $2 AND status = 'created' RETURNING id`,
+    [orderId, req.user.id]
+  );
+  res.json({ updated: Boolean(upd.rows[0]) });
 });
 
 export default router;

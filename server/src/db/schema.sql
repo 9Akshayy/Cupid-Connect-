@@ -274,7 +274,7 @@ CREATE TABLE IF NOT EXISTS push_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_push_tokens_user ON push_tokens(user_id);
 
--- 13. Active Multi-Device Sessions (Supports view & revoke other devices)
+-- 13. Active Multi-Device Sessions (Supports view, expiry & revoke other devices)
 CREATE TABLE IF NOT EXISTS user_sessions (
   id SERIAL PRIMARY KEY,
   session_id VARCHAR(64) UNIQUE NOT NULL,
@@ -282,12 +282,14 @@ CREATE TABLE IF NOT EXISTS user_sessions (
   device_label VARCHAR(120) DEFAULT 'Web / Mobile Device',
   ip_address VARCHAR(64) DEFAULT '',
   last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '7 days'),
   revoked_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '7 days');
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id, revoked_at);
 
--- 14. Centralised User Notifications (Missed calls, profile, security, announcements)
+-- 14. Centralised User Notifications (Missed calls, profile, security, announcements, delivery status)
 CREATE TABLE IF NOT EXISTS notifications (
   id SERIAL PRIMARY KEY,
   user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -296,7 +298,12 @@ CREATE TABLE IF NOT EXISTS notifications (
   title VARCHAR(140) NOT NULL,
   body TEXT NOT NULL,
   is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  push_status VARCHAR(24) NOT NULL DEFAULT 'in_app',
+  push_attempted_at TIMESTAMPTZ,
   expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS push_status VARCHAR(24) NOT NULL DEFAULT 'in_app';
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS push_attempted_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_expires ON notifications(expires_at);

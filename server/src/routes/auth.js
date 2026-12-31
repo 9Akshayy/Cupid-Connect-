@@ -14,6 +14,7 @@ import { config } from '../config.js';
 
 const router = express.Router();
 const authLimiter = createRateLimiter({ windowMs: 60_000, max: 60, message: 'Too many authentication attempts. Please wait a minute and retry.' });
+const registerLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 40, message: 'Too many registrations from this network. Please wait before creating another account.' });
 const recoveryLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: 'Too many password recovery attempts. Please wait a minute.' });
 
 fs.mkdirSync(config.uploadsDir, { recursive: true });
@@ -62,8 +63,12 @@ const registerSchema = z.object({
 });
 
 // POST /api/auth/register — Zero OTP, Zero Email
-router.post('/register', authLimiter, upload.single('photo'), async (req, res) => {
+router.post('/register', registerLimiter, upload.single('photo'), async (req, res) => {
   try {
+    // Silent spam-bot honeypot guard (zero impact on real users)
+    if (req.body?.website && String(req.body.website).trim() !== '') {
+      return res.status(400).json({ error: 'Invalid registration submission' });
+    }
     const parsed = registerSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.errors[0]?.message || 'Invalid registration data' });
@@ -143,7 +148,7 @@ router.post('/register', authLimiter, upload.single('photo'), async (req, res) =
       return created;
     });
 
-    const sessionId = await createUserSession(user.id, req);
+    const { sessionId } = await createUserSession(user.id, req);
     const token = signToken(user, sessionId);
     logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.register', targetType: 'user', targetId: user.public_id, metadata: { gender: data.gender, city: data.city }, req });
     return res.status(201).json({
@@ -212,7 +217,16 @@ router.post('/login', authLimiter, async (req, res) => {
     }
     logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.login', targetType: 'user', targetId: user.public_id, req });
 
-    const sessionId = await createUserSession(user.id, req);
+    const { sessionId, deviceLabel, suspiciousSimultaneous } = await createUserSession(user.id, req);
+    if (suspiciousSimultaneous) {
+      createNotification({
+        userId: user.id,
+        category: 'security',
+        title: 'New Sign-In Detected',
+        body: `Your account was signed in from ${deviceLabel} while another device was active. Review Active Devices in Profile if this was not you.`,
+      });
+      logAudit({ actorUserId: user.id, actorRole: user.role, action: 'auth.suspicious_simultaneous_login', targetType: 'user', targetId: user.public_id, metadata: { deviceLabel }, req });
+    }
     const token = signToken(user, sessionId);
     const safeUser = {
       id: user.id,
@@ -302,6 +316,7 @@ router.post('/forgot-password/reset', recoveryLimiter, async (req, res) => {
     await query('UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2', [newHash, user.id]);
     // Revoke all old active sessions on password reset
     await query('UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [user.id]);
+    req.app.get('revokeUserSessionsWs')?.(user.id, null);
     createNotification({
       userId: user.id,
       category: 'security',
@@ -406,8 +421,16 @@ router.post('/face/login', authLimiter, async (req, res) => {
       });
     }
 
-    const sessionId = await createUserSession(bestUser.id, req);
-    const token = signToken(bestUser, sessionId);
+    const { sessionId: faceSessionId, deviceLabel: faceDeviceLabel, suspiciousSimultaneous: faceSuspicious } = await createUserSession(bestUser.id, req);
+    if (faceSuspicious) {
+      createNotification({
+        userId: bestUser.id,
+        category: 'security',
+        title: 'New Face Sign-In Detected',
+        body: `Your account was signed in via Face Login from ${faceDeviceLabel} while another device was active.`,
+      });
+    }
+    const token = signToken(bestUser, faceSessionId);
     const safeUser = {
       id: bestUser.id,
       public_id: bestUser.public_id,
@@ -485,6 +508,7 @@ router.put('/profile', authenticate, upload.single('photo'), async (req, res) =>
       [fullName, city, bio, photoUrl, req.user.id]
     );
     const row = updated.rows[0];
+    req.app.get('sendToUser')?.(req.user.id, { type: 'profile:updated', fields: ['full_name', 'city', 'bio', 'photo_url'] });
     res.json({
       user: {
         ...row,
@@ -573,6 +597,7 @@ router.post('/sessions/revoke-others', authenticate, async (req, res) => {
       [req.user.id]
     );
   }
+  req.app.get('revokeUserSessionsWs')?.(req.user.id, req.sessionId || null);
   logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'auth.sessions_revoked_others', targetType: 'user', targetId: req.user.public_id, req });
   res.json({ message: 'All other devices have been signed out.' });
 });
@@ -584,6 +609,8 @@ router.delete('/sessions/:sessionId', authenticate, async (req, res) => {
     [req.user.id, sid]
   );
   if (!upd.rows[0]) return res.status(404).json({ error: 'Active session not found' });
+  req.app.get('revokeSingleSessionWs')?.(req.user.id, sid);
+  logAudit({ actorUserId: req.user.id, actorRole: req.user.role, action: 'auth.session_revoked', targetType: 'session', targetId: sid.slice(0, 36), req });
   res.json({ message: 'Device signed out.' });
 });
 
@@ -591,6 +618,7 @@ router.delete('/sessions/:sessionId', authenticate, async (req, res) => {
 router.put('/privacy', authenticate, async (req, res) => {
   const allowCalls = Boolean(req.body?.allowCalls);
   await query(`UPDATE users SET allow_calls = $1, updated_at = NOW() WHERE id = $2`, [allowCalls, req.user.id]);
+  req.app.get('sendToUser')?.(req.user.id, { type: 'profile:updated', fields: ['allow_calls'] });
   res.json({ allowCalls, message: allowCalls ? 'Incoming calls enabled.' : 'Incoming calls paused.' });
 });
 

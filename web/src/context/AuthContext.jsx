@@ -170,13 +170,13 @@ export function AuthProvider({ children }) {
     return data;
   };
 
-  const logout = () => {
+  const logout = useCallback(() => {
     setToken('');
     setUser(null);
     setFemaleProfile(null);
     setSubscription(null);
     persistSession(null);
-  };
+  }, []);
 
   const updateWalletBalance = useCallback(
     (newBalance) => {

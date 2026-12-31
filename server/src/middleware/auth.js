@@ -30,12 +30,38 @@ export async function createUserSession(userId, req) {
     : 'Web / Mobile Device';
   const ip = String(req?.headers?.['x-forwarded-for']?.split(',')[0]?.trim() || req?.socket?.remoteAddress || '').slice(0, 64);
 
+  // Detect suspicious simultaneous login from a different IP or device in last 30 minutes
+  let suspiciousSimultaneous = false;
+  try {
+    const otherRes = await query(
+      `SELECT device_label, ip_address FROM user_sessions
+       WHERE user_id = $1 AND revoked_at IS NULL
+         AND last_seen_at > NOW() - INTERVAL '30 minutes'
+         AND (ip_address != $2 OR device_label != $3)
+       LIMIT 1`,
+      [Number(userId), ip, label]
+    );
+    suspiciousSimultaneous = otherRes.rows.length > 0;
+  } catch {}
+
   await query(
-    `INSERT INTO user_sessions (session_id, user_id, device_label, ip_address)
-     VALUES ($1, $2, $3, $4)`,
+    `INSERT INTO user_sessions (session_id, user_id, device_label, ip_address, expires_at)
+     VALUES ($1, $2, $3, $4, NOW() + INTERVAL '7 days')`,
     [sessionId, Number(userId), label, ip]
   );
-  return sessionId;
+  return { sessionId, deviceLabel: label, ipAddress: ip, suspiciousSimultaneous };
+}
+
+export async function verifySessionActive(sessionId, userId) {
+  if (!sessionId) return true;
+  const sRes = await query(
+    `SELECT revoked_at, expires_at FROM user_sessions WHERE session_id = $1 AND user_id = $2`,
+    [sessionId, Number(userId)]
+  );
+  const row = sRes.rows[0];
+  if (!row || row.revoked_at) return false;
+  if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return false;
+  return true;
 }
 
 export async function authenticate(req, res, next) {
@@ -47,14 +73,11 @@ export async function authenticate(req, res, next) {
     }
     const payload = jwt.verify(token, config.jwtSecret);
 
-    // Check multi-device session revocation if session ID is attached
+    // Check multi-device session revocation & expiry if session ID is attached
     if (payload.sid) {
-      const sRes = await query(
-        `SELECT revoked_at FROM user_sessions WHERE session_id = $1 AND user_id = $2`,
-        [payload.sid, payload.sub]
-      );
-      if (!sRes.rows[0] || sRes.rows[0].revoked_at) {
-        return res.status(401).json({ error: 'This session has been logged out. Please sign in again.' });
+      const ok = await verifySessionActive(payload.sid, payload.sub);
+      if (!ok) {
+        return res.status(401).json({ error: 'This session has been logged out or expired. Please sign in again.' });
       }
       // Best-effort heartbeat update (non-blocking)
       query(`UPDATE user_sessions SET last_seen_at = NOW() WHERE session_id = $1`, [payload.sid]).catch(() => {});

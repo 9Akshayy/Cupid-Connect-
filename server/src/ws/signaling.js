@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { query, withTransaction } from '../db/index.js';
 import { formatSeconds, getSetting } from '../utils/helpers.js';
 import { dispatchIncomingCallPush, attachNotificationBroadcaster, createNotification } from '../services/notifications.js';
+import { verifySessionActive } from '../middleware/auth.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -127,7 +128,47 @@ export function attachSignalingServer(httpServer, app) {
     }
   }
 
+  function revokeUserSessionsWs(userId, exceptSessionId = null) {
+    const set = socketsByUser.get(Number(userId));
+    if (!set) return 0;
+    let closed = 0;
+    if (set) {
+      for (const sock of [...set]) {
+        if (exceptSessionId && sock.sessionId === exceptSessionId) continue;
+        if (!sock.sessionId && exceptSessionId) continue;
+        try {
+          if (sock.readyState === 1) {
+            sock.send(JSON.stringify({ type: 'session:revoked', message: 'Your session was signed out from another device.' }));
+          }
+          sock.close(4001, 'Session revoked');
+          closed++;
+        } catch {}
+      }
+    }
+    return closed;
+  }
+
+  function revokeSingleSessionWs(userId, targetSessionId) {
+    const set = socketsByUser.get(Number(userId));
+    if (!set || !targetSessionId) return 0;
+    let closed = 0;
+    for (const sock of [...set]) {
+      if (sock.sessionId !== targetSessionId) continue;
+      try {
+        if (sock.readyState === 1) {
+          sock.send(JSON.stringify({ type: 'session:revoked', message: 'This device was signed out.' }));
+        }
+        sock.close(4001, 'Session revoked');
+        closed++;
+      } catch {}
+    }
+    return closed;
+  }
+
   app.set('broadcastPresence', broadcastPresence);
+  app.set('sendToUser', sendToUser);
+  app.set('revokeUserSessionsWs', revokeUserSessionsWs);
+  app.set('revokeSingleSessionWs', revokeSingleSessionWs);
   attachNotificationBroadcaster(sendToUser);
   app.set('isUserInCall', (userId) => userActiveCall.has(Number(userId)) || initiatingUsers.has(Number(userId)));
   app.set('isUserSocketOnline', (userId) => Boolean(socketsByUser.get(Number(userId))?.size));
@@ -370,6 +411,13 @@ export function attachSignalingServer(httpServer, app) {
         return;
       }
       const payload = jwt.verify(token, config.jwtSecret);
+      if (payload.sid) {
+        const sessionOk = await verifySessionActive(payload.sid, payload.sub);
+        if (!sessionOk) {
+          ws.close(4001, 'Session revoked or expired');
+          return;
+        }
+      }
       const uRes = await query(
         `SELECT id, public_id, username, role, full_name, photo_url, city, status FROM users WHERE id = $1`,
         [payload.sub]
@@ -379,6 +427,7 @@ export function attachSignalingServer(httpServer, app) {
         ws.close(4003, 'Account unavailable');
         return;
       }
+      ws.sessionId = payload.sid || null;
     } catch {
       ws.close(4001, 'Invalid token');
       return;

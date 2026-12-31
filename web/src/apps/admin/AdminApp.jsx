@@ -63,6 +63,7 @@ export default function AdminApp() {
   const [newPlan, setNewPlan] = useState({
     name: '', tagline: '', priceInr: 299, durationDays: 14, includedHours: 40, isFeatured: false,
   });
+  const [announcement, setAnnouncement] = useState({ targetRole: 'all', title: '', body: '' });
 
   const runAction = async (fn, successMsg) => {
     try {
@@ -914,6 +915,29 @@ export default function AdminApp() {
                 </div>
               </div>
             )}
+            <div className="cupid-card rounded-3xl p-6 lg:col-span-12 space-y-3">
+              <h3 className="text-base font-extrabold text-[#1E1646]">Broadcast System Announcement</h3>
+              <p className="text-xs text-slate-500">Sends a persistent in-app notification (plus live WebSocket alert) to active users.</p>
+              <div className="grid gap-3 md:grid-cols-4">
+                <select className="input-field text-xs" value={announcement.targetRole} onChange={(e) => setAnnouncement({ ...announcement, targetRole: e.target.value })}>
+                  <option value="all">All Active Users</option>
+                  <option value="male">Male Users Only</option>
+                  <option value="female">Female Hosts Only</option>
+                </select>
+                <input className="input-field text-xs md:col-span-3" placeholder="Announcement title (e.g. Scheduled Maintenance)" value={announcement.title} onChange={(e) => setAnnouncement({ ...announcement, title: e.target.value })} />
+              </div>
+              <textarea className="input-field text-xs min-h-[70px]" placeholder="Write your message..." value={announcement.body} onChange={(e) => setAnnouncement({ ...announcement, body: e.target.value })} />
+              <button
+                onClick={() => runAction(async () => {
+                  const r = await apiFetch('/api/admin/announcements', { method: 'POST', body: announcement });
+                  setAnnouncement({ targetRole: 'all', title: '', body: '' });
+                  return r.message;
+                }, (msg) => msg)}
+                className="btn-primary text-xs"
+              >
+                Send Announcement
+              </button>
+            </div>
           </div>
         )}
       </main>

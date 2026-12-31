@@ -9,7 +9,7 @@ import { config, hasTurnRelay } from './config.js';
 import { initDb, closeDb, getDbMode } from './db/index.js';
 import { seedDatabase } from './db/seed.js';
 import { attachSignalingServer, recoverOrphanedCalls } from './ws/signaling.js';
-import { isPushConfigured } from './services/notifications.js';
+import { isPushConfigured, cleanupExpiredNotifications } from './services/notifications.js';
 import { logger } from './utils/logger.js';
 
 import authRoutes from './routes/auth.js';
@@ -184,6 +184,8 @@ async function bootstrap() {
   if (recovered > 0) {
     logger.warn('orphaned_calls_recovered', { count: recovered });
   }
+  cleanupExpiredNotifications().catch(() => {});
+  setInterval(() => { cleanupExpiredNotifications().catch(() => {}); }, 6 * 3600_000).unref();
 
   const server = http.createServer(app);
   const wss = attachSignalingServer(server, app);

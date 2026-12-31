@@ -11,7 +11,9 @@ import { useAuth } from './AuthContext';
 const CallContext = createContext(null);
 
 export function CallProvider({ children }) {
-  const { user, refreshMe, updateWalletBalance, notify } = useAuth();
+  const { user, refreshMe, logout, updateWalletBalance, notify } = useAuth();
+  const logoutRef = useRef(logout);
+  useEffect(() => { logoutRef.current = logout; }, [logout]);
   const wsRef = useRef(null);
   const pcRef = useRef(null);
   const pcPromiseRef = useRef(null);
@@ -440,6 +442,21 @@ export function CallProvider({ children }) {
         if (msg.type === 'notification:new') {
           setNotifBump((n) => n + 1);
           if (msg.notification?.title) notify(msg.notification.title, 'info');
+          return;
+        }
+
+        if (msg.type === 'profile:updated') {
+          refreshMe();
+          return;
+        }
+
+        if (msg.type === 'session:revoked') {
+          closedByCleanup = true;
+          clearTimeout(reconnectTimer);
+          clearInterval(pingTimer);
+          cleanupMedia();
+          notify(msg.message || 'Your session was signed out from another device.', 'error');
+          logoutRef.current?.();
           return;
         }
 
