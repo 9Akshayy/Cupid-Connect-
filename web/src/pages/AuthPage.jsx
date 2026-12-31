@@ -29,7 +29,7 @@ export default function AuthPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [showConfirmPass, setShowConfirmPass] = useState(false);
-  const [showServerConfig, setShowServerConfig] = useState(false);
+  const [showServerConfig, setShowServerConfig] = useState(() => isNativeAndroid() && !getApiBaseUrl());
   const [serverDraft, setServerDraft] = useState(() => getApiBaseUrl());
   const [showFaceModal, setShowFaceModal] = useState(false);
 
@@ -191,18 +191,22 @@ export default function AuthPage() {
 
               {showServerConfig && (
                 <div className="mt-3 rounded-2xl bg-purple-50 border border-purple-200 p-3 space-y-2">
-                  <div className="text-[11px] font-bold text-purple-800">Backend Server URL</div>
+                  <div className="text-[11px] font-bold text-purple-800">Live Backend Server URL (HTTPS)</div>
                   <input
                     className="input-field text-xs py-2"
                     value={serverDraft}
                     onChange={(e) => setServerDraft(e.target.value)}
-                    placeholder="http://192.168.1.8:4000"
+                    placeholder="https://your-service.onrender.com"
                   />
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        setApiBaseUrl(serverDraft);
+                        const clean = String(serverDraft || '').trim();
+                        if (clean && import.meta.env.PROD && isNativeAndroid() && !/^https:\/\//i.test(clean)) {
+                          return notify('Release APK requires an HTTPS backend URL (https://...)', 'error');
+                        }
+                        setApiBaseUrl(clean);
                         setShowServerConfig(false);
                         notify('Server URL saved!', 'success');
                       }}

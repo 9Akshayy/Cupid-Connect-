@@ -13,7 +13,7 @@ export function getApiBaseUrl() {
     return String(import.meta.env.VITE_API_BASE_URL).trim().replace(/\/+$/, '');
   }
   if (isNativeAndroid()) {
-    return 'http://192.168.1.8:4000';
+    return import.meta.env.PROD ? '' : 'http://192.168.1.8:4000';
   }
   return '';
 }
@@ -52,6 +52,11 @@ export async function apiFetch(path, options = {}) {
     headers['Content-Type'] = 'application/json';
   }
 
+  if (isNativeAndroid() && !path.startsWith('http') && !getApiBaseUrl()) {
+    const err = new Error('Please tap the Settings icon at top-right of Login to enter your live HTTPS server URL.');
+    err.isNetworkError = true;
+    throw err;
+  }
   const fullUrl = path.startsWith('http') ? path : `${getApiBaseUrl()}${path}`;
   const method = String(options.method || 'GET').toUpperCase();
   const maxAttempts = method === 'GET' && !options.noRetry ? 2 : 1;
